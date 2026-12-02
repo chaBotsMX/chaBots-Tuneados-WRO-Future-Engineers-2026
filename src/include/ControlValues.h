@@ -72,16 +72,16 @@ constexpr MotionTaskConfig CROSS_PROFILE = {
 // Open Turn controls
 
 #define OPEN_TURN_ERROR_THRESHOLD_DEG 5
-#define OPEN_TURN_PWM -200
+#define OPEN_TURN_PWM -150
 #define OPEN_TURN_STEERING_GAIN 2.0f
 
 
 // Tangential evasion controls. All distance values in this block are OpenMV pixels.
-#define TAN_EVASION_SECURITY_RADIUS_PX 115
+#define TAN_EVASION_SECURITY_RADIUS_PX 105
 #define TAN_EVASION_ACTIVATION_DISTANCE_PX 200
 #define TAN_EVASION_FULL_EVASION_DISTANCE_PX 180
-#define TAN_EVASION_ORIENTATION_GAIN 1.2f // Gain for orientation error in tangent evasion
-#define TAN_EVASION_EVASION_GAIN 1.30f // Gain for evasion
+#define TAN_EVASION_ORIENTATION_GAIN 1.0f // Gain for orientation error in tangent evasion
+#define TAN_EVASION_EVASION_GAIN 0.75f // Gain for evasion
 #define TAN_EVASION_KP 0.50f // Proportional gain for PD
 #define TAN_EVASION_KD 0.02f // Derivative gain for PD
 #define TAN_EVASION_DERIVATIVE_FILTER 0.20f // Derivative filter
@@ -94,7 +94,7 @@ constexpr MotionTaskConfig CROSS_PROFILE = {
 #define TAN_EVASION_DEPTH_FULL_Y_PX 70.0f
 #endif
 #ifndef TAN_EVASION_DEPTH_GAIN_MAX
-#define TAN_EVASION_DEPTH_GAIN_MAX 2.0f
+#define TAN_EVASION_DEPTH_GAIN_MAX 1.5f
 #endif
 #ifndef TAN_EVASION_DEPTH_SMOOTH_MS
 #define TAN_EVASION_DEPTH_SMOOTH_MS 30.0f
@@ -105,13 +105,38 @@ constexpr MotionTaskConfig CROSS_PROFILE = {
 #define DEBUG_TANGENT_EVASION 0
 #endif
 
-// Obstacle Controls
-#define OBSTACLES_PWM_DRIVE -50 // Standar Drive PWM
+// Obstacle Controls   
+
+constexpr MotionTaskConfig OBSTACLE_ENDING_PROFILE_COUNTERCLOCKWISE = {
+    168.0f, 10.0f, 5.0f, 5.0f, 0.0f, 0.0f
+};
+
+constexpr MotionTaskConfig OBSTACLE_ENDING_PROFILE_CLOCKWISE = {
+    120.0f, 10.0f, 5.0f, 5.0f, 0.0f, 0.0f
+};
+
+
+#define OBSTACLES_PWM_DRIVE -70 // Standar Drive PWM
 #define OBSTACLES_RECOVERY_TIME_MS 350 // Recovery time when to close to obstacle
 #define SIDE_WALLS_ACTIVATION_DISTANCE_MM 150 // Distance to activate tangent evasion maneuver
-#define NO_OBSTACLE_IMU_GAIN 3.0f
-#define OBSTACLE_CLOSE_RECOVERY_DISTANCE_PX 90 // Image-space distance that starts recovery
+#define NO_OBSTACLE_IMU_GAIN 1.5f
+#define OBSTACLE_CLOSE_RECOVERY_DISTANCE_PX 70 // Image-space distance that starts recovery
 #define FINAL_OBSTACLE_DRIVE -70
+
+// Section decisions only; existing PWM, speed feedback and motion profiles stay unchanged.
+#define OBSTACLE_SECTION_DISTANCE_MM 2000.0f // Existing distance fallback for a corner.
+#define OBSTACLE_LAST_PASS_DISTANCE_MM 1300.0f // Strictly greater: no more blocks in this section.
+#define OBSTACLE_NEXT_SECTION_MIN_BASE_Y_PX 100 // Beyond 1300 mm, ignore targets farther than this base Y.
+#define POST_OBSTACLE_STRAIGHT_MM 150.0f // Initial configurable distance, owned only by Teensy.
+#define OBSTACLE_PASS_NEAR_Y_PX 70
+#define OBSTACLE_PASS_CONFIRM_FRAMES 3
+#define OBSTACLE_PASS_ADVANCE_MM 50.0f // Forward travel after first observing a nearby block.
+#define OBSTACLE_EMPTY_CONFIRM_FRAMES 3
+
+// Special obstacle directly ahead after the initial parking exit.
+#define INITIAL_PARK_OBSTACLE_DISTANCE_MM 300
+#define INITIAL_PARK_OBSTACLE_CONFIRM_FRAMES 3
+#define INITIAL_PARK_CLEAR_TOF_SAMPLES 3
 
 // SIDE WALLS CONTROLS
 #define SIDE_WALLS_ACTIVATION_DISTANCE_MM 100 // Distance to activate tangent evasion
@@ -131,10 +156,11 @@ constexpr MotionTaskConfig CROSS_PROFILE = {
 
 // final lap
 
-#define PARKING_DISTANCE_MM 1500
+#define PARKING_DISTANCE_MM 2100
 
 #define CORNER_DETECTION_DISTANCE_MM 500
 
+#define STANLEY_GAIN_OBSTACLES 0.009f
 // a;adir histeresis a la recuperaicon  de la rodna de obstaculos, 
 // deteccion de giro en obstaculos
 // checar que tan viable es hacer homografia  

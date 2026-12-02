@@ -13,7 +13,7 @@
 #include "DataTypes.h"
 
 #define MAX_ACKERMANN_ANGLE 35.94f
-#define MAX_SERVO_OFFSET    30.0f
+#define MAX_SERVO_OFFSET    35.0f
 #define IDLE_STEERING_ANGLE 80.0f
 
 #define SERVO_PIN 22

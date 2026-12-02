@@ -21,6 +21,11 @@ enum class DIRECTIONS {
 };
 
 
+// Must match the OpenMV obstacle tracker states (obstacle protocol v2).
+enum class ObstacleTrackingState : uint8_t {
+    SEARCH = 0, CONFIRM = 1, TRACK = 2, RECOVER = 3, DISABLED = 4
+};
+
 struct OpenMVData {
     // OpenMV image coordinates in pixels; 250 represents “not detected”.
     uint16_t obstacleX = 250;
@@ -31,7 +36,12 @@ struct OpenMVData {
     uint16_t yellowY = 250;
     uint16_t yellowX = 250;
     uint8_t obstacleColor = 0;
+    uint8_t obstaclePhysicalColor = 0; // Before height inversion: 0 unknown, 1 red, 2 green.
     uint8_t lineId = 0;
+    ObstacleTrackingState obstacleState = ObstacleTrackingState::SEARCH;
+    uint16_t obstacleId = 0;
+    uint8_t commandEpoch = 0;
+    uint32_t obstacleFrameSequence = 0; // Count received packets, not loop iterations.
     
     bool obstacleDetected = false;
     bool wallDetected = false;

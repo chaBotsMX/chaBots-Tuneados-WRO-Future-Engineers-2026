@@ -46,11 +46,12 @@ bool cameraReceiver::update(HardwareSerial &serialPort, OpenMVData &data) {
         packetIndex = 0;
 
         uint8_t calculatedChecksum = 0;
-        for (size_t index = 2; index <= 16; ++index) {
+        for (size_t index = 2; index < OPENMV_PACKET_SIZE - 1; ++index) {
             calculatedChecksum ^= packet[index];
         }
 
-        if (calculatedChecksum != packet[17]) {
+        if (calculatedChecksum != packet[OPENMV_PACKET_SIZE - 1] ||
+            packet[17] > static_cast<uint8_t>(ObstacleTrackingState::DISABLED)) {
             continue;
         }
 
@@ -67,6 +68,11 @@ bool cameraReceiver::update(HardwareSerial &serialPort, OpenMVData &data) {
         data.wallDetected = (data.flags & 0x02) != 0;
         data.blueLineDetected = data.blueLineBottomY != 250;
         data.obstacleColor = (data.flags >> 2) & 0x03;
+        data.obstaclePhysicalColor = (data.flags >> 4) & 0x03;
+        data.obstacleState = static_cast<ObstacleTrackingState>(packet[17]);
+        data.obstacleId = readUint16BigEndian(&packet[18]);
+        data.commandEpoch = packet[20];
+        ++data.obstacleFrameSequence;
         data.receivedAtMs = millis();
 
         receivedValidPacket = true;

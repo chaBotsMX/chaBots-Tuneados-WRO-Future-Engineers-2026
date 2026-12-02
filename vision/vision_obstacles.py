@@ -7,8 +7,8 @@ from machine import UART
 
 
 OBSTACLE_THRESHOLDS = [
-    (24, 42, 18, 48, 9, 35),  # Red
-    (15, 48, -128, -10, 7, 127)  # Green
+    (0, 43, 18, 127, -128, 22),  # Red
+    (15, 53, -128, -13, 7, 127) # Green
 ]
 
 PARKING_WALL_THRESHOLDS = [
@@ -20,9 +20,6 @@ BLUE_LINE_THRESHOLD = [
     (47, 64, 19, 44, 21, 73)  # Orange
 ]
 
-YELLOW_ZONE_TRESHOLD = [
-    (20, 46, 1, 41, -78, -9),  # Yellow
-]
 
 YELLOW_DETECTION_ROI = (0, 10, 160, 50)
 
@@ -42,13 +39,26 @@ UART_BAUDRATE = 1000000
 
 START_BYTE_HIGH = 0xAA
 START_BYTE_LOW = 0x55
-PACKET_SIZE = 18
+# Seven original uint16 coordinates, flags, tracker state, target ID,
+# command epoch, XOR checksum. Keep in sync with cameraReceiver.h/.cpp.
+PACKET_SIZE = 22
+COMMAND_START = 0xA0
+COMMAND_RESET = 0x10
+COMMAND_RELEASE = 0x11
+COMMAND_DISABLE = 0x12
+
+SEARCH = 0
+CONFIRM = 1
+TRACK = 2
+RECOVER = 3
+DISABLED = 4
 
 NOT_FOUND_X = 250
 NOT_FOUND_Y = 250
 
-DETECTION_ROI = (11, 30, 298, 85)
-NARROW_DETECTION_ROI = (85, 30, 150, 95)
+DETECTION_ROI = (11, 30, 298, 125)
+NARROW_DETECTION_ROI = (85, 30, 150, 125)
+TRACKING_ROI = (11, 30, 298, 125)
 BLUE_DETECTION_ROI = (0, 12, 320, 43)
 
 MIN_OBSTACLE_PIXELS = 40
@@ -58,11 +68,12 @@ MIN_WALL_AREA = 100
 MIN_LINE_PIXELS = 120
 MIN_LINE_AREA = 40
 
-MIN_OBSTACLE_ASPECT_RATIO = 0.5
 MIN_WALL_ASPECT_RATIO = 1.0
-OBSTACLE_HOLD_MS = 50  # Wait after losing the target before locking onto another
-OBSTACLE_CLEAR_MS = 350  # Report no obstacle after target loss, before acquiring another
+OBSTACLE_HOLD_MS = 50  # Brief identity recovery; never report an old position as seen.
+OBSTACLE_CONFIRM_FRAMES = 3
 OBSTACLE_MATCH_DISTANCE = 70  # Maximum base displacement in pixels
+OBSTACLE_MATCH_AMBIGUITY_PX = 8
+RELEASED_MATCH_DISTANCE = 30  # Do not let the released object absorb its neighbor.
 
 PRINT_DIAGNOSTICS = False
 
@@ -70,11 +81,10 @@ PRINT_DIAGNOSTICS = False
 uart = UART(UART_ID, baudrate=UART_BAUDRATE)
 
 
-def is_vertical_obstacle(blob):
-    is_vertical = blob.h > blob.w * MIN_OBSTACLE_ASPECT_RATIO
-    if PRINT_DIAGNOSTICS:
-        print("vertical obstacle:", is_vertical)
-    return is_vertical
+def get_obstacle_base(blob):
+    # Camera rotated 180 degrees: the near bounding-box edge is the base.
+    # cy is a centroid, so cy-h/2 changes with uneven color segmentation.
+    return blob.cx, blob.y
 
 
 def is_horizontal_parking_wall(blob):
@@ -154,25 +164,28 @@ def find_wall_boundaries(img, color_blobs, wall_roi):
     return [boundary for boundary in boundaries if boundary is not None]
 
 
-def is_obstacle_inside_walls(blob, boundaries):
-    if not is_vertical_obstacle(blob):
+def is_obstacle_inside_walls(blob, boundaries, acquisition_roi):
+    if blob.code not in (1, 2):
         return False
-    # Reject the entire blob if a projected line crosses or touches its rectangle.
-    for a, b, c in boundaries:
-        distances = [a * x + b * y + c
-                     for x in (blob.x, blob.x + blob.w - 1)
-                     for y in (blob.y, blob.y + blob.h - 1)]
-        if min(distances) <= 0 <= max(distances):
-            return False
-    # With the camera rotated 180 degrees, cy - h/2 is the base, not the center.
-    floor_y = max(0, int(blob.cy - blob.h / 2))
-    if floor_y <= DETECTION_ROI[1] + 1:
-        return True  # Clipped base: do not reject based on an uncertain position.
-    inside = all(a * blob.cx + b * floor_y + c >= -WALL_BOUNDARY_MARGIN
+    floor_x, floor_y = get_obstacle_base(blob)
+    rx, ry, rw, rh = acquisition_roi
+    if not (rx <= floor_x < rx + rw and ry + 1 < floor_y < ry + rh):
+        return False  # A clipped base cannot establish a new target's depth.
+    # Height and rectangle intersections do not determine which side of a wall
+    # the obstacle stands on. Only use the contact point, during acquisition.
+    inside = all(a * floor_x + b * floor_y + c >= -WALL_BOUNDARY_MARGIN
                  for a, b, c in boundaries)
     if PRINT_DIAGNOSTICS and not inside:
         print("obstacle outside walls:", blob.cx, floor_y)
     return inside
+
+
+def select_nearest_obstacle(blobs):
+    closest = None
+    for blob in blobs:
+        if closest is None or get_obstacle_base(blob)[1] < get_obstacle_base(closest)[1]:
+            closest = blob
+    return closest
 
 
 def largest_valid_blob(blobs, validator=None):
@@ -188,23 +201,191 @@ def largest_valid_blob(blobs, validator=None):
     return largest
 
 
-def find_locked_obstacle(blobs, locked_obstacle):
-    # Input blobs already passed the filters; match by color and nearest base.
+def find_locked_obstacle(blobs, locked_obstacle, reject_ambiguous=True,
+                         max_distance=OBSTACLE_MATCH_DISTANCE):
+    # Tracking receives raw color blobs, not wall-filtered acquisition results.
     closest = None
-    closest_distance = OBSTACLE_MATCH_DISTANCE * OBSTACLE_MATCH_DISTANCE
-    floor_y = locked_obstacle.cy - locked_obstacle.h / 2
+    closest_distance = max_distance * max_distance
+    second_distance = None
+    floor_x, floor_y = get_obstacle_base(locked_obstacle)
 
     for blob in blobs:
         if blob.code != locked_obstacle.code:
             continue
-        dx = blob.cx - locked_obstacle.cx
-        dy = blob.cy - blob.h / 2 - floor_y
+        base_x, base_y = get_obstacle_base(blob)
+        dx = base_x - floor_x
+        dy = base_y - floor_y
         distance = dx * dx + dy * dy
         if distance <= closest_distance:
+            if closest is not None:
+                second_distance = closest_distance
             closest = blob
             closest_distance = distance
+        elif second_distance is None or distance < second_distance:
+            second_distance = distance
 
+    if (reject_ambiguous and closest is not None and second_distance is not None and
+            math.sqrt(second_distance) - math.sqrt(closest_distance) <
+            OBSTACLE_MATCH_AMBIGUITY_PX):
+        return None  # An ambiguous association is a loss, not a silent target swap.
     return closest
+
+
+class ObstacleTracker:
+    def __init__(self):
+        self.next_id = 0
+        self.retired = None
+        self.lost_id = 0
+        self.lost_blob = None
+        self.reset()
+
+    def reset(self, enabled=True):
+        self.state = SEARCH if enabled else DISABLED
+        self.target_id = 0
+        self.invert_color = False
+        self.invert_votes = 0
+        self.normal_votes = 0
+        self.color_classification_frozen = False
+        self.blob = None
+        self.confirm_frames = 0
+        self.last_seen = 0
+
+    def update_color_vote(self, blob):
+        if self.color_classification_frozen:
+            return
+        # Rotated camera: a smaller base Y means the target is closer.
+        # Freeze the accumulated decision at 100 px, even if we later reverse.
+        if get_obstacle_base(blob)[1] <= 70:
+            self.color_classification_frozen = True
+            return
+        if blob.h <= 0:
+            return
+        ratio = float(blob.w) / blob.h
+        if ratio < 0.42 or ratio > 0.75:
+            self.invert_votes += 1
+        else:
+            self.normal_votes += 1
+        if self.invert_votes > self.normal_votes:
+            self.invert_color = True
+        elif self.normal_votes > self.invert_votes:
+            self.invert_color = False
+        # Ties retain the previous decision; no votes defaults to the real color.
+
+    def new_section(self):
+        self.reset()
+        self.retired = None
+        self.lost_id = 0
+        self.lost_blob = None
+
+    def release(self, target_id):
+        # A delayed command for an old ID must never release a newer target.
+        if target_id and target_id == self.target_id:
+            self.retired = self.blob
+            self.reset()
+        elif target_id and target_id == self.lost_id:
+            self.retired = self.lost_blob
+
+    def update(self, blobs, boundaries, acquisition_roi, now):
+        if self.state == DISABLED:
+            return None
+
+        # Exclude just the released object while it remains visible. Other blobs,
+        # including the same color, remain available immediately.
+        if self.retired is not None:
+            self.retired = find_locked_obstacle(
+                blobs, self.retired, False, RELEASED_MATCH_DISTANCE)
+            if self.retired is not None:
+                blobs = [blob for blob in blobs if blob is not self.retired]
+
+        if self.state in (TRACK, RECOVER):
+            matched = find_locked_obstacle(blobs, self.blob)
+            if matched is not None:
+                self.blob = matched
+                self.update_color_vote(matched)
+                self.last_seen = now
+                self.state = TRACK
+                return matched
+            self.state = RECOVER
+            if time.ticks_diff(now, self.last_seen) < OBSTACLE_HOLD_MS:
+                return None  # Keep ID for recovery, but no observed coordinates.
+            self.lost_id, self.lost_blob = self.target_id, self.blob
+            self.reset()
+            # Wait for the next image: this one was processed without wall filters.
+            # This is not a timed blackout; acquisition resumes next frame.
+            return None
+
+        candidates = [blob for blob in blobs
+                      if is_obstacle_inside_walls(blob, boundaries, acquisition_roi)]
+        if self.state == CONFIRM:
+            matched = find_locked_obstacle(candidates, self.blob)
+            if matched is not None:
+                self.blob = matched
+                self.confirm_frames += 1
+                if self.confirm_frames >= OBSTACLE_CONFIRM_FRAMES:
+                    self.next_id = (self.next_id % 65535) + 1
+                    self.target_id = self.next_id
+                    # First vote for this ID; later observed frames add votes while far.
+                    self.update_color_vote(matched)
+                    self.last_seen = now
+                    self.state = TRACK
+                    return matched
+                return None
+            self.reset()
+
+        self.blob = select_nearest_obstacle(candidates)
+        if self.blob is not None:
+            self.confirm_frames = 1
+            self.state = CONFIRM
+        return None
+
+
+class CameraCommands:
+    def __init__(self):
+        self.roi = 1
+        self.epoch = 0
+        self.last_command = None
+        self.pending = bytearray()
+        self.pending_at = 0
+
+    def receive(self, tracker):
+        clear_walls = False
+        if self.pending and time.ticks_diff(time.ticks_ms(), self.pending_at) > 50:
+            self.pending = bytearray()
+        # Consume every command in order. Keeping only the last byte loses releases.
+        while uart.any():
+            raw = uart.read(1)
+            if not raw:
+                break
+            value = raw[0]
+            if self.pending:
+                self.pending.append(value)
+                if len(self.pending) < 5:
+                    continue
+                command = tuple(self.pending[1:])
+                self.pending = bytearray()
+                op, epoch, high, low = command
+                if op not in (COMMAND_RESET, COMMAND_RELEASE, COMMAND_DISABLE):
+                    continue
+                if command != self.last_command:
+                    if op == COMMAND_RESET:
+                        tracker.new_section()
+                    elif op == COMMAND_RELEASE:
+                        tracker.release((high << 8) | low)
+                    else:
+                        tracker.reset(False)
+                        tracker.retired = None
+                    clear_walls = True
+                    self.last_command = command
+                self.epoch = epoch
+            elif value == COMMAND_START:
+                self.pending.append(value)
+                self.pending_at = time.ticks_ms()
+            elif value in (1, 2, 3, 4) and value != self.roi:
+                self.roi = value
+                clear_walls = True
+                if tracker.state == CONFIRM:
+                    tracker.reset()  # Reconfirm under the new acquisition context.
+        return clear_walls
 
 
 def put_uint16_be(buffer, offset, value):
@@ -220,6 +401,9 @@ def update_packet(
     blue_line_bottom_y,
     yellow_position,
     flags,
+    tracker_state,
+    target_id,
+    command_epoch,
 ):
     packet[0] = START_BYTE_HIGH
     packet[1] = START_BYTE_LOW
@@ -232,11 +416,14 @@ def update_packet(
     put_uint16_be(packet, 12, yellow_position[0])
     put_uint16_be(packet, 14, yellow_position[1])
     packet[16] = flags & 0xFF
+    packet[17] = tracker_state
+    put_uint16_be(packet, 18, target_id)
+    packet[20] = command_epoch
 
     checksum = 0
-    for index in range(2, 17):
+    for index in range(2, 21):
         checksum ^= packet[index]
-    packet[17] = checksum
+    packet[21] = checksum
 
 
 def configure_camera():
@@ -245,9 +432,9 @@ def configure_camera():
     camera.pixformat(csi.RGB565)
     camera.framesize(csi.QVGA)
     camera.framerate(120)
-    camera.auto_gain(False, gain_db=12.0)
+    camera.auto_gain(False, gain_db=19.0)
     camera.snapshot()
-    camera.auto_exposure(False, exposure_us=6000)
+    camera.auto_exposure(False, exposure_us=7000)
     camera.snapshot()
     camera.auto_whitebal(False, rgb_gain_db=(24, 21, 27))
     camera.brightness(0)
@@ -273,13 +460,6 @@ def set_ready_leds(enabled):
         led_b.off()
 
 
-def reciveRoi():
-    receive = None
-    while uart.any():
-        receive = uart.read(1)
-    return receive
-
-
 def main():
     set_ready_leds(False)
     camera = configure_camera()
@@ -288,42 +468,27 @@ def main():
     ready_leds_on = False
     saved_boundaries = [None, None]
     wall_last_seen = [0, 0]
-    locked_obstacle = None
-    obstacle_last_seen = 0
-    obstacle_clear_start = None
-    roiUart = 1
+    tracker = ObstacleTracker()
+    commands = CameraCommands()
     while True:
         clock.tick()
+        if commands.receive(tracker):
+            saved_boundaries = [None, None]
+            wall_last_seen = [0, 0]
+        roiUart = commands.roi
+        wall_roi = LEFT_BLACK_WALL_ROI if roiUart == 1 else RIGHT_BLACK_WALL_ROI
+        acquisition_roi = NARROW_DETECTION_ROI if roiUart == 2 else DETECTION_ROI
+        tracking = tracker.state in (TRACK, RECOVER)
+        detection_roi = TRACKING_ROI if tracking or tracker.retired is not None else acquisition_roi
         img = camera.snapshot()
-        obstacle_blobs = None
-        new = reciveRoi()
-        if roiUart == 1 or roiUart == 4:
-            OBSTACLE_CLEAR_MS = 550
-        else:
-            OBSTACLE_CLEAR_MS = 350
-        if new and new[0] in (1, 2, 3, 4):
-            roiUart = new[0]
-        if roiUart == 1:
-            BLACK_WALL_ROI = LEFT_BLACK_WALL_ROI
-        else:
-            BLACK_WALL_ROI = RIGHT_BLACK_WALL_ROI
-        if roiUart == 1 or roiUart == 3 or roiUart == 4:
-
-            obstacle_blobs = img.find_blobs(
-                OBSTACLE_THRESHOLDS,
-                roi=DETECTION_ROI,
-                pixels_threshold=MIN_OBSTACLE_PIXELS,
-                area_threshold=MIN_OBSTACLE_AREA,
-                merge=False,
-            )
-        elif roiUart == 2:
-            obstacle_blobs = img.find_blobs(
-                OBSTACLE_THRESHOLDS,
-                roi=NARROW_DETECTION_ROI,
-                pixels_threshold=MIN_OBSTACLE_PIXELS,
-                area_threshold=MIN_OBSTACLE_AREA,
-                merge=False,
-            )
+        #img.lens_corr(strength=1.8, zoom=1.0)
+        obstacle_blobs = img.find_blobs(
+            OBSTACLE_THRESHOLDS,
+            roi=detection_roi,
+            pixels_threshold=MIN_OBSTACLE_PIXELS,
+            area_threshold=MIN_OBSTACLE_AREA,
+            merge=False,
+        ) if tracker.state != DISABLED else []
         wall_blobs = img.find_blobs(
             PARKING_WALL_THRESHOLDS,
             roi=DETECTION_ROI,
@@ -340,20 +505,13 @@ def main():
             merge=True,
         )
 
-        yellow_blobs = img.find_blobs(
-            YELLOW_ZONE_TRESHOLD,
-            roi=YELLOW_DETECTION_ROI,
-            pixels_threshold=20,
-            area_threshold=20,
-            merge=True,
-        )
         line = largest_valid_blob(line_blobs, lambda blob: True)
         # Commands 1/4 filter the left/right wall; 2/3 disable wall projections.
-        if roiUart in (1, 4):
+        if roiUart in (1, 4) and tracker.state in (SEARCH, CONFIRM):
             boundaries = find_wall_boundaries(
                 img,
                 list(obstacle_blobs) + list(wall_blobs) + list(line_blobs),
-                BLACK_WALL_ROI,
+                wall_roi,
             )
             if WALL_HOLD_MS > 0:
                 now = time.ticks_ms()
@@ -372,38 +530,7 @@ def main():
             saved_boundaries = [None, None]
             wall_last_seen = [0, 0]
 
-        valid_obstacles = [blob for blob in obstacle_blobs
-                           if is_obstacle_inside_walls(blob, boundaries)]
-        now = time.ticks_ms()
-        if (obstacle_clear_start is not None and
-                time.ticks_diff(now, obstacle_clear_start) >= OBSTACLE_CLEAR_MS):
-            obstacle_clear_start = None
-
-        if obstacle_clear_start is not None:
-            # Keep sending the no-obstacle packet without blocking camera updates.
-            obstacle = None
-        elif locked_obstacle is None:
-            # Use size only when acquiring a new target.
-            obstacle = largest_valid_blob(valid_obstacles)
-        else:
-            obstacle = find_locked_obstacle(valid_obstacles, locked_obstacle)
-
-        if obstacle is not None:
-            locked_obstacle = obstacle
-            obstacle_last_seen = now
-        elif locked_obstacle is not None:
-            if time.ticks_diff(now, obstacle_last_seen) >= OBSTACLE_HOLD_MS:
-                locked_obstacle = None
-                if OBSTACLE_CLEAR_MS > 0:
-                    # Start once on confirmed loss, even if another blob is visible.
-                    obstacle_clear_start = now
-                else:
-                    obstacle = largest_valid_blob(valid_obstacles)
-                    locked_obstacle = obstacle
-                    obstacle_last_seen = now
-            elif is_obstacle_inside_walls(locked_obstacle, boundaries):
-                # Flicker: keep the last position without refreshing the timeout.
-                obstacle = locked_obstacle
+        obstacle = tracker.update(obstacle_blobs, boundaries, acquisition_roi, time.ticks_ms())
 
         parking_wall = largest_valid_blob(
             wall_blobs,
@@ -433,14 +560,18 @@ def main():
             )
 
         if obstacle is not None:
-            obstacle_floor_y = max(
-                0,
-                int(obstacle.cy - obstacle.h / 2),
-            )
-            obstacle_position[0] = obstacle.cx
+            obstacle_color = obstacle.code & 0x03
+            # Preserve physical color for the initial (always normal) obstacle.
+            flags |= obstacle_color << 4
+            if obstacle.h > 0:
+                ratio = float(obstacle.w) / obstacle.h
+                print("base/altura: %.3f" % ratio)
+            if tracker.invert_color:
+                obstacle_color = 3 - obstacle_color  # Red (1) <-> green (2), UART only.
+            obstacle_position[0], obstacle_floor_y = get_obstacle_base(obstacle)
             obstacle_position[1] = obstacle_floor_y
             flags |= 0x01
-            flags |= (obstacle.code & 0x03) << 2
+            flags |= obstacle_color << 2
 
             img.draw_rectangle(
                 obstacle.rect,
@@ -478,18 +609,7 @@ def main():
                 "PARKING WALL",
                 color=(255, 0, 255),
             )
-        yellow = largest_valid_blob(yellow_blobs) if yellow_blobs else None
-        if yellow is not None:
-            yellow_position[0] = yellow.cx
-            yellow_position[1] = max(
-                0,
-                int(yellow.cy - yellow.h / 2),
-            )
-        img.draw_rectangle(
-            YELLOW_DETECTION_ROI,
-            color=(200, 100, 100),
-            thickness=3,
-        )
+
         img.draw_rectangle(
             DETECTION_ROI,
             color=(255, 0, 0),
@@ -501,7 +621,7 @@ def main():
             thickness=2,
         )
         img.draw_rectangle(
-            BLACK_WALL_ROI,
+            wall_roi,
             color=(200, 200, 0),
             thickness=2,
         )
@@ -528,6 +648,9 @@ def main():
             blue_line_bottom_y,
             yellow_position,
             flags,
+            tracker.state,
+            tracker.target_id,
+            commands.epoch,
         )
         uart.write(packet)
 
@@ -536,9 +659,9 @@ def main():
             ready_leds_on = True
             print("Camara lista: LED blanco encendido")
 
-        print(clock.fps())
         if PRINT_DIAGNOSTICS:
             print(
+                "tracker state/id:", tracker.state, tracker.target_id,
                 "obstacle:",
                 obstacle_position,
                 "wall:",

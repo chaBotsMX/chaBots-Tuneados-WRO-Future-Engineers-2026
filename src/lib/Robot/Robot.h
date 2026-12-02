@@ -124,12 +124,16 @@ public:
     // Obstacle avoidance states
     // TODO: Refactor this states into classes
 
-    // Keeps the recovery turn active until its timer expires.
     void exceuteRecoveryTurn();
     void setRecoveryTurn(float steeringTarget);
 
     void executeEvadeUntilEdge();
     void setEvadeUntilEdge();
+
+    void executePostObstacleStraight();
+    void setPostObstacleStraight();
+    void executeStraightToSectionEnd();
+    void setStraightToSectionEnd();
 
     void executeApproachBlueLine();
     void setApproachBlueLine();
@@ -152,18 +156,31 @@ public:
 
     void executeAfterCross();
     void setAfterCross();
+
+    void executeInitialParkObstacle();
+    void setInitialParkObstacle();
+
+    void executeParallelParking();
+    void setParallelParking();
+
+    void executeFollowWallUntilParking();
+    void setFollowWallUntilParking();
+
+    void setFastTurn();
+    void executeFastTurn();
     OpenMVData vision;
 private:
     static constexpr uint8_t GREEN_OBSTACLE = 2;
 
     // At 15 Hz a new reading arrives every ~67 ms. Allow three frame periods.
+
     uint16_t SENSOR_DATA_TIMEOUT_MS = 200;
     uint16_t CAMERA_DATA_TIMEOUT_MS = 500;
     uint16_t INVALID_DISTANCE = MAX_VALID_DISTANCE + 1;
     uint8_t CAMERA_NOT_FOUND = 250;
-    static constexpr int OBSTACLE_DRIVE_PWM = -100;
+    static constexpr int OBSTACLE_DRIVE_PWM = -150;
     static constexpr uint16_t BLUE_LINE_FRONT_TARGET_MM = 50;
-    static constexpr uint32_t BLUE_LINE_REVERSE_TIME_MS = 3000;
+    static constexpr uint32_t BLUE_LINE_REVERSE_TIME_MS = 4000;
     static constexpr float POST_REVERSE_STRAIGHT_DISTANCE_MM = 30.0f;
     static constexpr int PARKING_SEARCH_REVERSE_PWM = 50;
     static constexpr uint32_t PARKING_SEARCH_TIMEOUT_MS = 5000;
@@ -187,18 +204,22 @@ private:
         DECIDE_DIR_PARKING,
         DECIDE_DIR_OBSTACLES,
         EVADE_UNTIL_EDGE,
+        POST_OBSTACLE_STRAIGHT,
+        STRAIGHT_TO_SECTION_END,
         APPROACH_BLUE_LINE,
         REVERSE_AFTER_BLUE_LINE,
         FORWARD_AFTER_REVERSE,
         OBSTACLES_ENDING,
         PARKING_INIT,
         CROSS_OPEN,
-        AFTER_CROSS
-
+        AFTER_CROSS,
+        INITIAL_PARK_OBSTACLE,
+        PARALLEL_PARKING,
+        FOLLOW_WALL_UNTIL_PARKING,
+        FAST_TURN,
     };
 
-    int wallDistance = 350;
-
+    int wallDistance = 250;
     TASK taskStatus = TASK::UNDEFINED;
     TASK previousTaskStatus = TASK::UNDEFINED;
     int lapCount = 0;
@@ -235,8 +256,43 @@ private:
     bool blueLineArmed = true;
     bool blueLineLastSample = false;
     bool shouldHaveFilter = true;
+    bool initObstacleDecisionReady = false;
+    uint8_t initObstacleColor = 0; // Physical color; the initial obstacle is always normal.
+    uint16_t initObstacleId = 0;
+    uint8_t initObstacleColorSamples = 0;
+    uint8_t initObstacleClearSamples = 0;
+    uint32_t initObstacleLastCameraFrame = 0;
+    uint32_t frontSampleSequence = 0;
+    uint32_t initObstacleLastFrontSample = 0;
 
-
+    // Independent baselines; never reset the movement controller for these states.
+    float sectionStartDistanceMm = 0.0f;
+    float postObstacleStartMm = 0.0f;
+    float obstacleNearStartMm = 0.0f;
+    bool sectionObstaclesComplete = false;
+    bool obstacleWasNear = false;
+    uint16_t passingObstacleId = 0;
+    uint16_t currentSectionObstacleId = 0;
+    uint16_t releasedObstacleId = 0;
+    uint8_t obstaclePassSamples = 0;
+    uint8_t obstacleEmptySamples = 0;
+    uint32_t passLastFrame = 0;
+    uint32_t straightLastFrame = 0;
+    uint8_t cameraCommandEpoch = 0;
+    uint8_t cameraCommand = 0;
+    uint16_t cameraCommandTarget = 0;
+    elapsedMillis cameraCommandAge;
+    uint8_t cameraLastRoi = 0;
+    elapsedMillis cameraRoiAge;
+    void beginObstacleSection();
+    float obstacleSectionDistanceMm();
+    bool obstacleCameraReady() const;
+    bool hasTrackedObstacle() const;
+    bool isObstaclePassed(bool correctSide);
+    bool checkObstacleSectionEnd();
+    void driveObstacleStraight();
+    void requestObstacleCamera(uint8_t command, uint16_t targetId = 0);
+    void sendObstacleCameraCommand();
     void changeTask(TASK newTask);
     // Keep the motor stopped and report a boot failure instead of rebooting silently.
     [[noreturn]] void stopOnStartupError(const char* message);

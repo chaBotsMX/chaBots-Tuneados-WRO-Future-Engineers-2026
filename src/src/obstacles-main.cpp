@@ -41,15 +41,7 @@ void loop() {
   if(!robot.move.executeMoving()){
     return;
   }
-  //robot.executeTaskObstacles();
-  if(a == 0){
-    robot.ackermann.setSteeringAngle(0);
-    delay(1000);
-    a++;
-  }
-  else if(a == 1){
-    robot.move.turnByCm(50,35,0);
-    a++;
-  }
+  robot.executeTaskObstacles();
+
 
 }

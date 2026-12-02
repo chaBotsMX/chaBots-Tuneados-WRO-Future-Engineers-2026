@@ -50,7 +50,7 @@
     ui.buzzSound(0, 500, 300);
     while (true) {
         ui.showDebug(message, INVALID_DISTANCE, INVALID_DISTANCE,
-                     INVALID_DISTANCE, NAN, NAN);
+                     INVALID_DISTANCE, NAN, NAN, move.controller.getDistanceMM());
         delay(1); // Fault state only; never enter the driving loop after a failed boot.
     }
 }
@@ -102,6 +102,7 @@ bool Robot::updateSide(TOF4Walls::Side side, uint16_t& rawDistance,
     }
 
     dataAge = 0;
+    if (side == TOF4Walls::FRONT) ++frontSampleSequence;
     int16_t distance = tofs.getDistance(side);
 
     if (distance < 0) {
@@ -151,9 +152,14 @@ void Robot::refreshDebugDisplay(){
     // Only complete, valid camera packets update receivedAtMs.
     const bool cameraUartOk = vision.receivedAtMs != 0 &&
         static_cast<uint32_t>(millis() - vision.receivedAtMs) <= CAMERA_DATA_TIMEOUT_MS;
+    const int16_t obstacleBaseYPx = cameraUartOk && vision.obstacleDetected &&
+        ObstacleEvasion::validPosition(vision.obstacleX, vision.obstacleY) &&
+        ObstacleEvasion::validColor(vision.obstacleColor)
+        ? static_cast<int16_t>(vision.obstacleY) : -1;
     ui.showDebug(state,
-                 vision.lineId, data.left, data.right,
-                 imu.getYaw(), imu.setPoint, cameraUartOk);
+                 data.front, data.left, data.right,
+                 imu.getYaw(), imu.setPoint, move.controller.getDistanceMM(), cameraUartOk,
+                 obstacleBaseYPx);
 }
 
 void Robot::printData(){
@@ -288,9 +294,15 @@ const char* Robot::taskName(TASK task){
         case TASK::DECIDE_DIR_PARKING: return "PARKING_DIR";
         case TASK::DECIDE_DIR_OBSTACLES:return "FIND_PARKING";
         case TASK::EVADE_UNTIL_EDGE:   return "EVADE";
+        case TASK::POST_OBSTACLE_STRAIGHT:return "POST_OBSTACLE";
+        case TASK::STRAIGHT_TO_SECTION_END:return "SECTION_END";
         case TASK::APPROACH_BLUE_LINE: return "APPROACH_LINE";
         case TASK::REVERSE_AFTER_BLUE_LINE:return "REVERSE_LINE";
         case TASK::FORWARD_AFTER_REVERSE:return "FORWARD_LINE";
+        case TASK::PARKING_INIT:       return "PARKING_INIT";
+        case TASK::INITIAL_PARK_OBSTACLE:return "INITIAL_BLOCK";
+        case TASK::FOLLOW_WALL_UNTIL_PARKING:return "FIND_FINAL_PARK";
+        case TASK::PARALLEL_PARKING:   return "PARALLEL_PARK";
         default:                       return "UNKNOWN";
     }
 }
@@ -320,6 +332,7 @@ void Robot::setImuSetPoint(){
 void Robot::executeTaskOpen(){
     //verify if rutine is ended
     if(finish == true){
+        move.controller.brake();
         return;
     }    
     if(taskStatus == TASK::UNDEFINED){
@@ -552,16 +565,22 @@ void Robot::executeTaskObstacles(){
         move.controller.brake();
         return;
     }
-    if(wallFilter > 2000 && shouldHaveFilter){
-        if(direction == DIRECTIONS::CLOCKWISE){
-            CAM_SERIAL.write(4);
-        }
-        else{
-            CAM_SERIAL.write(1); 
-        }
-    } 
-    else{
-        roiChangeTimer > 750 ? CAM_SERIAL.write(3) : CAM_SERIAL.write(2);
+    // Preserve the current wall/ROI policy, including in the new straight states.
+    shouldHaveFilter = !(direction == DIRECTIONS::COUNTERCLOCKWISE
+        ? validData.right < 400 : validData.left < 400);
+    if (cameraCommand != 0 && vision.commandEpoch != cameraCommandEpoch &&
+        cameraCommandAge >= 100) {
+        sendObstacleCameraCommand();
+    }
+    const uint8_t cameraRoi = taskStatus == TASK::INITIAL_PARK_OBSTACLE ? 2
+        : (wallFilter > 2000 && shouldHaveFilter
+            ? (direction == DIRECTIONS::CLOCKWISE ? 4 : 1)
+            : (roiChangeTimer > 750 ? 3 : 2));
+    // Leave UART bandwidth for target lifecycle commands instead of flooding it.
+    if (cameraRoi != cameraLastRoi || cameraRoiAge >= 100) {
+        CAM_SERIAL.write(cameraRoi);
+        cameraLastRoi = cameraRoi;
+        cameraRoiAge = 0;
     }
     if(taskStatus == TASK::UNDEFINED){
         obstacleDirectionKnown = false;
@@ -599,6 +618,12 @@ void Robot::executeTaskObstacles(){
     else if(taskStatus == TASK::EVADE_UNTIL_EDGE){
         executeEvadeUntilEdge();
     }
+    else if(taskStatus == TASK::POST_OBSTACLE_STRAIGHT){
+        executePostObstacleStraight();
+    }
+    else if(taskStatus == TASK::STRAIGHT_TO_SECTION_END){
+        executeStraightToSectionEnd();
+    }
     else if(taskStatus == TASK::APPROACH_BLUE_LINE){
         executeApproachBlueLine();
     }
@@ -612,6 +637,18 @@ void Robot::executeTaskObstacles(){
     }
     else if(taskStatus == TASK::OBSTACLES_ENDING){
         executeObstaclesEnding();
+    }
+    else if(taskStatus == TASK::INITIAL_PARK_OBSTACLE){
+        executeInitialParkObstacle();
+    }
+    else if(taskStatus == TASK::PARALLEL_PARKING){
+        executeParallelParking();
+    }
+    else if(taskStatus == TASK::FOLLOW_WALL_UNTIL_PARKING){
+        executeFollowWallUntilParking();
+    }
+    else if(taskStatus == TASK::FAST_TURN){
+        executeFastTurn();
     }
 }
 
@@ -687,6 +724,12 @@ void Robot::setRecoveryTurn(float steeringTarget){
     elapsedMillis WTF;
     recoveryTurn = true;
     recoveryAngle = -steeringTarget;
+    if(recoveryAngle < 0){
+        recoveryAngle -= 15;
+    }
+    else{
+        recoveryAngle += 15;
+    }
     WTF = 0;
     while(WTF < 1000){
         ackermann.setSteeringAngle(recoveryAngle);
@@ -696,61 +739,249 @@ void Robot::setRecoveryTurn(float steeringTarget){
     recoverySteering = 0;
 }
 
+void Robot::sendObstacleCameraCommand(){
+    const uint8_t command[] = {OPENMV_COMMAND_PREFIX, cameraCommand,
+        cameraCommandEpoch, static_cast<uint8_t>(cameraCommandTarget >> 8),
+        static_cast<uint8_t>(cameraCommandTarget & 0xFF)};
+    CAM_SERIAL.write(command, sizeof(command));
+    cameraCommandAge = 0;
+}
+
+void Robot::requestObstacleCamera(uint8_t command, uint16_t targetId){
+    cameraCommand = command;
+    cameraCommandTarget = targetId;
+    ++cameraCommandEpoch;
+    sendObstacleCameraCommand();
+}
+
+bool Robot::obstacleCameraReady() const{
+    return vision.receivedAtMs != 0 &&
+        static_cast<uint32_t>(millis() - vision.receivedAtMs) <= CAMERA_DATA_TIMEOUT_MS &&
+        vision.commandEpoch == cameraCommandEpoch;
+}
+
+bool Robot::hasTrackedObstacle() const{
+    return obstacleCameraReady() && !sectionObstaclesComplete &&
+        vision.obstacleState == ObstacleTrackingState::TRACK &&
+        vision.obstacleDetected && vision.obstacleId != 0 &&
+        vision.obstacleId != releasedObstacleId &&
+        ObstacleEvasion::validPosition(vision.obstacleX, vision.obstacleY) &&
+        ObstacleEvasion::validColor(vision.obstacleColor);
+}
+
+void Robot::beginObstacleSection(){
+    sectionStartDistanceMm = move.controller.getAbsoluteDistanceMM();
+    sectionObstaclesComplete = false;
+    passingObstacleId = 0;
+    currentSectionObstacleId = 0;
+    releasedObstacleId = 0;
+    obstacleWasNear = false;
+    obstaclePassSamples = 0;
+    obstacleEmptySamples = 0;
+    passLastFrame = vision.obstacleFrameSequence;
+    straightLastFrame = vision.obstacleFrameSequence;
+    requestObstacleCamera(OPENMV_RESET_TRACKER);
+}
+
+float Robot::obstacleSectionDistanceMm(){
+    // Same encoder sign as the current Move configuration: forward decreases ticks.
+    // Independent of resetTicks(); reversing subtracts progress instead of adding it.
+    return fmaxf(0.0f, sectionStartDistanceMm - move.controller.getAbsoluteDistanceMM());
+}
+
+bool Robot::checkObstacleSectionEnd(){
+    const float distanceMm = obstacleSectionDistanceMm();
+    const bool cameraFresh = vision.receivedAtMs != 0 &&
+        static_cast<uint32_t>(millis() - vision.receivedAtMs) <= CAMERA_DATA_TIMEOUT_MS;
+    const bool lineVisible = cameraFresh && vision.blueLineDetected;
+    if (lineVisible != blueLineLastSample) {
+        blueLineLastSample = lineVisible;
+        blueLineStableAge = 0;
+    }
+    const bool lineFilterReady = lapCount == 0 || distanceMm >= BLUE_LINE_REARM_DISTANCE_MM;
+    if (distanceMm >= OBSTACLE_SECTION_DISTANCE_MM || distanceMm >= 1000 && lapCount == 0 ||
+        (lineVisible && blueLineArmed && lineFilterReady && blueLineStableAge >= 30 )) {
+        setApproachBlueLine();
+        return true;
+    }
+    if (!lineVisible && !blueLineArmed && blueLineStableAge >= BLUE_LINE_STABLE_TIME_MS &&
+        distanceMm >= BLUE_LINE_REARM_DISTANCE_MM) {
+        blueLineArmed = true;
+    }
+    // Shared by evasion and both straight states. Once classified as belonging
+    // to the next section, do not reacquire it as its base gets closer.
+    if (distanceMm > OBSTACLE_LAST_PASS_DISTANCE_MM && hasTrackedObstacle() &&
+        vision.obstacleY > OBSTACLE_NEXT_SECTION_MIN_BASE_Y_PX) {
+        sectionObstaclesComplete = true;
+        requestObstacleCamera(OPENMV_DISABLE_TRACKER);
+        setStraightToSectionEnd();
+        driveObstacleStraight();
+        return true; // Transition handled; do not run evasion in this iteration.
+    }
+    return false;
+}
+
+bool Robot::isObstaclePassed(bool correctSide){
+    // Count actual observations of the same target; UART retries and held images
+    // must not turn a single clearance sample into a completed pass.
+    if (!obstacleCameraReady()) {
+        obstaclePassSamples = 0;
+        obstacleWasNear = false;
+        return false;
+    }
+    if (vision.obstacleFrameSequence != passLastFrame) {
+        passLastFrame = vision.obstacleFrameSequence;
+        if (hasTrackedObstacle()) {
+            if (passingObstacleId != vision.obstacleId) {
+                passingObstacleId = vision.obstacleId;
+                obstaclePassSamples = 0;
+                obstacleWasNear = false;
+            }
+            if (!obstacleWasNear && vision.obstacleY <= OBSTACLE_PASS_NEAR_Y_PX) {
+                obstacleWasNear = true;
+                obstacleNearStartMm = obstacleSectionDistanceMm();
+            }
+            if (obstacleWasNear && correctSide && vision.obstacleY <= OBSTACLE_PASS_NEAR_Y_PX) {
+                if (obstaclePassSamples < OBSTACLE_PASS_CONFIRM_FRAMES) ++obstaclePassSamples;
+            } else {
+                obstaclePassSamples = 0;
+            }
+        } else if (vision.obstacleState != ObstacleTrackingState::RECOVER ||
+                   vision.obstacleId != passingObstacleId) {
+            obstaclePassSamples = 0;
+            obstacleWasNear = false;
+        }
+    }
+    // A brief loss can retain already established clearance, but cannot establish it.
+    return obstacleWasNear && obstaclePassSamples >= OBSTACLE_PASS_CONFIRM_FRAMES &&
+        fabsf(imu.getError()) < ObstacleEvasion::MAX_PASS_HEADING_ERROR_DEG &&
+        obstacleSectionDistanceMm() - obstacleNearStartMm >= OBSTACLE_PASS_ADVANCE_MM;
+}
+
+void Robot::driveObstacleStraight(){
+    float steering = imu.getError() * NO_OBSTACLE_IMU_GAIN;
+    const bool cameraFresh = vision.receivedAtMs != 0 &&
+        static_cast<uint32_t>(millis() - vision.receivedAtMs) <= CAMERA_DATA_TIMEOUT_MS;
+    const float parkingSteering = cameraFresh && vision.wallDetected
+        ? ObstacleEvasion::parkingSteering(vision.wallX, vision.wallY,
+            direction == DIRECTIONS::CLOCKWISE, obstacleDirectionKnown) : 0.0f;
+    // Preserve the existing parking/side-wall overrides while following the IMU.
+    if (parkingSteering != 0.0f) steering = parkingSteering;
+    else if (validData.left < SIDE_WALLS_ACTIVATION_DISTANCE_MM) steering = -SIDE_WALLS_STEERING_ANGLE_DEG;
+    else if (validData.right < SIDE_WALLS_ACTIVATION_DISTANCE_MM) steering = SIDE_WALLS_STEERING_ANGLE_DEG;
+    ackermann.setSteeringAngle(steering);
+    move.driveAtPWM(OBSTACLE_DRIVE_PWM);
+}
+
+void Robot::setPostObstacleStraight(){
+    // Evaluate the rule at the confirmed pass, not after the additional straight.
+    postObstacleStartMm = obstacleSectionDistanceMm();
+    releasedObstacleId = passingObstacleId;
+    obstaclePassSamples = 0;
+    obstacleWasNear = false;
+    obstacleEmptySamples = 0;
+    straightLastFrame = vision.obstacleFrameSequence;
+    tc.resetTangentEvasion(imu.getError());
+    if (postObstacleStartMm > OBSTACLE_LAST_PASS_DISTANCE_MM) {
+        sectionObstaclesComplete = true;
+        requestObstacleCamera(OPENMV_DISABLE_TRACKER);
+        setStraightToSectionEnd();
+    } else {
+        requestObstacleCamera(OPENMV_RELEASE_TARGET, releasedObstacleId);
+        changeTask(TASK::POST_OBSTACLE_STRAIGHT);
+    }
+    driveObstacleStraight();
+}
+
+void Robot::executePostObstacleStraight(){
+    if (checkObstacleSectionEnd()) return;
+    const bool targetVisible = hasTrackedObstacle();
+    const bool straightDone = obstacleSectionDistanceMm() - postObstacleStartMm >= POST_OBSTACLE_STRAIGHT_MM;
+    const float x = float(vision.obstacleX) - VISION_WIDTH / 2.0f;
+    const bool urgentTarget = targetVisible &&
+        sqrtf(x * x + float(vision.obstacleY) * vision.obstacleY) < OBSTACLE_CLOSE_RECOVERY_DISTANCE_PX;
+    if (targetVisible && (straightDone || urgentTarget)) {
+        setEvadeUntilEdge();
+        executeEvadeUntilEdge();
+        return;
+    }
+    if (!straightDone) {
+        driveObstacleStraight();
+        return;
+    }
+    // Count only empty SEARCH frames after the release acknowledgement.
+    // Confirmation, recovery or a disconnected camera are not proof of a clear path.
+    if (!obstacleCameraReady()) {
+        obstacleEmptySamples = 0;
+    } else if (straightLastFrame != vision.obstacleFrameSequence) {
+        straightLastFrame = vision.obstacleFrameSequence;
+        if (vision.obstacleState == ObstacleTrackingState::SEARCH) {
+            if (obstacleEmptySamples < OBSTACLE_EMPTY_CONFIRM_FRAMES) ++obstacleEmptySamples;
+        } else {
+            obstacleEmptySamples = 0;
+        }
+    }
+    if (obstacleEmptySamples >= OBSTACLE_EMPTY_CONFIRM_FRAMES) {
+        setStraightToSectionEnd();
+        driveObstacleStraight();
+    } else {
+        move.controller.brake();
+    }
+}
+
+void Robot::setStraightToSectionEnd(){
+    tc.resetTangentEvasion(imu.getError());
+    changeTask(TASK::STRAIGHT_TO_SECTION_END);
+}
+
+void Robot::executeStraightToSectionEnd(){
+    if (checkObstacleSectionEnd()) return;
+    if (!sectionObstaclesComplete && hasTrackedObstacle()) {
+        setEvadeUntilEdge();
+        executeEvadeUntilEdge();
+        return;
+    }
+    if (!sectionObstaclesComplete && !obstacleCameraReady()) {
+        move.controller.brake();
+        return;
+    }
+    driveObstacleStraight();
+}
+
 void Robot::executeEvadeUntilEdge(){
+        if (checkObstacleSectionEnd()) return;
         float imuError = imu.getError();
 
         bool cameraDataFresh = vision.receivedAtMs != 0 &&
             static_cast<uint32_t>(millis() - vision.receivedAtMs) <=
                 CAMERA_DATA_TIMEOUT_MS;
-        bool validObstacle = cameraDataFresh &&
-            vision.obstacleDetected &&
-            ObstacleEvasion::validPosition(vision.obstacleX, vision.obstacleY) &&
-            ObstacleEvasion::validColor(vision.obstacleColor);
-        float distanceSinceTurnMm =
-            fabsf(move.controller.getDistanceMM());
-        bool blueLineFilterActive = lapCount > 0 ? distanceSinceTurnMm >= BLUE_LINE_REARM_DISTANCE_MM : true;
-        bool blueLineVisible =
-            cameraDataFresh && vision.blueLineDetected;
-
-        if(blueLineVisible != blueLineLastSample){
-            blueLineLastSample = blueLineVisible;
-            blueLineStableAge = 0;
-        }
-
-        if(blueLineVisible && blueLineArmed &&
-           blueLineFilterActive && blueLineStableAge >= 30){
-            setApproachBlueLine();
-            return;
-        }
-        if(!blueLineVisible && !blueLineArmed &&
-           blueLineStableAge >= BLUE_LINE_STABLE_TIME_MS &&
-           distanceSinceTurnMm >= BLUE_LINE_REARM_DISTANCE_MM){
-            blueLineArmed = true;
-        }
-
-        if(direction == DIRECTIONS::COUNTERCLOCKWISE && validData.right < 400){
-            shouldHaveFilter = false;
-        }
-        else if(direction == DIRECTIONS::CLOCKWISE && validData.left < 400){
-            shouldHaveFilter = false;
-        }  
-        else{
-            shouldHaveFilter = true;
-        }
+        bool validObstacle = hasTrackedObstacle();
         const float obstacleAngle = validObstacle
             ? degrees(atan2f(vision.obstacleX - VISION_WIDTH/2, vision.obstacleY))
             : 0.0f;
         // Rotated camera: positive bearing is physical left. IMU error is target - yaw,
         // so subtract it to express the obstacle bearing relative to the new section.
         const float obstacleSectionAngle = wrap180(obstacleAngle - imuError);
-        const bool previousSectionObstacle = validObstacle && !blueLineArmed &&
+        const bool previousSectionBearing = validObstacle && !blueLineArmed &&
             (direction == DIRECTIONS::COUNTERCLOCKWISE
                 ? obstacleSectionAngle > ObstacleEvasion::PREVIOUS_SECTION_IGNORE_ANGLE_DEG
                 : obstacleSectionAngle < -ObstacleEvasion::PREVIOUS_SECTION_IGNORE_ANGLE_DEG);
+        if (validObstacle && !previousSectionBearing) {
+            currentSectionObstacleId = vision.obstacleId;
+        }
+        // A current-section target moves toward the image edge as we pass it.
+        // Its increasing bearing must not reclassify it as a previous-section block.
+        const bool previousSectionObstacle = previousSectionBearing &&
+            currentSectionObstacleId != vision.obstacleId;
         const bool correctSide = validObstacle && ObstacleEvasion::canIgnoreObstacle(
             vision.obstacleX, vision.obstacleY, vision.obstacleColor,
             imuError, TAN_EVASION_SECURITY_RADIUS_PX);
         const bool shouldEvade = validObstacle && !correctSide && !previousSectionObstacle;
+
+        if (isObstaclePassed(correctSide && !previousSectionObstacle)) {
+            setPostObstacleStraight();
+            return;
+        }
 
         const float parkingSteering = cameraDataFresh && vision.wallDetected
             ? ObstacleEvasion::parkingSteering(vision.wallX, vision.wallY,
@@ -807,6 +1038,12 @@ void Robot::executeEvadeUntilEdge(){
 }
 
 void Robot::setEvadeUntilEdge(){
+    if (taskStatus == TASK::PARKING_INIT || taskStatus == TASK::DECIDE_DIR_OBSTACLES) {
+        // The initial parking exit is not part of the first straight section.
+        beginObstacleSection();
+        roiChangeTimer = 0;
+        wallFilter = 0;
+    }
     tc.resetTangentEvasion(imu.getError());
     changeTask(TASK::EVADE_UNTIL_EDGE);
 }
@@ -815,9 +1052,18 @@ void Robot::executeApproachBlueLine(){
     float steeringTarget = imu.getError();
     move.driveAtPWM(-65);
     if(validData.left < 300 && validData.right > 250){
+        if(direction == DIRECTIONS::CLOCKWISE){
+            setFastTurn();
+            return;
+        }
         steeringTarget = -SIDE_WALLS_STEERING_ANGLE_DEG;
+        
     }
     else if(validData.right < 300 && validData.left > 250){
+        if(direction == DIRECTIONS::COUNTERCLOCKWISE){
+            setFastTurn();
+            return;
+        }
         steeringTarget = SIDE_WALLS_STEERING_ANGLE_DEG;
     }
     if(validData.front < BLUE_LINE_FRONT_TARGET_MM || blueLineForwardTimeOut > 4000){
@@ -827,6 +1073,8 @@ void Robot::executeApproachBlueLine(){
 }
 
 void Robot::setApproachBlueLine(){
+    // Stop acquiring targets from the section being left; lines/parking stay active.
+    requestObstacleCamera(OPENMV_DISABLE_TRACKER);
     tc.resetDepthGain();
     blueLineArmed = false;
     blueLineStableAge = 0;
@@ -847,11 +1095,11 @@ void Robot::executeReverseAfterBlueLine(){
 }
 
 void Robot::setReverseAfterBlueLine(){
-    if(direction == DIRECTIONS::CLOCKWISE){
+    if(direction == DIRECTIONS::CLOCKWISE && lapCount != 12){
         move.driveAtPWM(55);
         delay(10);
     }
-    else{
+    else if(lapCount != 12){
         move.driveAtPWM(65);
         delay(250);
     }  
@@ -877,16 +1125,14 @@ void Robot::executeForwardAfterReverse(){
         roiChangeTimer = 0;
 
     }
-    else if(forwardDistanceMm >= PARKING_DISTANCE_MM && direction == DIRECTIONS::COUNTERCLOCKWISE){
-        setObstaclesEnding();
-    }
-    else if(forwardDistanceMm >= 1250 && direction == DIRECTIONS::CLOCKWISE){
-        setObstaclesEnding();
+    else if(lapCount >= 12 ){
+        setFollowWallUntilParking();
     }
 }
 
 void Robot::setForwardAfterReverse(){
     move.controller.resetTicks();
+    if (lapCount < 12) beginObstacleSection();
     tc.resetTangentEvasion(imu.getError());
     blueLineStableAge = 0;
     blueLineLastSample = vision.blueLineDetected;
@@ -897,13 +1143,12 @@ void Robot::setForwardAfterReverse(){
 
 void Robot::executeObstaclesEnding(){
     if(direction == DIRECTIONS::COUNTERCLOCKWISE){
-        if(imu.getError() < 0.1f && imu.getError() > -0.1f || finishMove > 5000){
+        if(imu.getError() < 0.1f && imu.getError() > -0.1f || finishMove > 5000){   
+            move.driveAtPWM(50);
+            delay(3000);   
             move.driveAtPWM(0);
             delay(1500);
-            move.driveAtPWM(70);
-            delay(3000);
-            finish = true;
-
+            setParallelParking();
         }
         else{
             ackermann.setSteeringAngle(imu.getError() * 2.0);
@@ -916,7 +1161,7 @@ void Robot::executeObstaclesEnding(){
             delay(1500);   
             move.driveAtPWM(0);
             delay(1500);
-            finish = true;
+            setParallelParking();
 
         }
         else{
@@ -970,36 +1215,318 @@ else if(a == 6){
 }
 else{
     if(a == 0){
-    move.turnByCm(9.7,20,35);
-    a++;
+        move.turnByCm(-6,20,-35);
+        a++;
   }
   else if(a == 1){
-    move.turnByCm(-5.4,12,-35);
-    a++;
-  }
-  else if(a == 2){
-    move.turnByCm(25,25,35);
+    ackermann.setSteeringAngle(35);
+    delay(1000);
+        move.turnByCm(5,15,35);
+        a++;
+    }
+    else if(a == 2){
+        ackermann.setSteeringAngle(-35);
+        delay(1000);
+        move.turnByCm(-5,15,-35);
+        a++;
+    }
+    else if(a == 3){
+        ackermann.setSteeringAngle(35);
+        delay(1000);
+        a++;
+    }
+  else if(a == 4){
+    move.turnByCm(20,20,35);
     a++; 
   }
-  else if(a == 3){
-    move.turnByCm(12,25,-35);
-    a++;
-  }
-  else if(a == 4){
-    move.turnByCm(-35,25,35);
-    a++;
-  }
   else if(a == 5){
-    move.turnByCm(-13,25,-35);
+    move.turnByCm(16,25,-15);
+    a++;
+  }
+  else if(a == 6){
+
+    move.turnByCm(30,25,0);
+    a++;
+  }
+  else if(a == 7){
+    move.turnByCm(-33,25,35);
+    a++;
+  }
+  
+else if(a == 8){
+    delay(400);
     a++;
   }
   else{
-    setEvadeUntilEdge();
+    setInitialParkObstacle();
   }
  
 }
 }
 
 void Robot::setParkingInit(){
+    beginObstacleSection();
     changeTask(TASK::PARKING_INIT);
+}
+
+void Robot::executeInitialParkObstacle(){
+    if (!initObstacleDecisionReady) {
+        move.controller.brake();
+        const bool newFrontSample = frontSampleSequence != initObstacleLastFrontSample;
+        initObstacleLastFrontSample = frontSampleSequence;
+        const bool frontValid = frontDataAge <= SENSOR_DATA_TIMEOUT_MS &&
+            validData.front > 0 && validData.front < MAX_VALID_DISTANCE;
+        if (!frontValid) {
+            initObstacleClearSamples = 0;
+            initObstacleColorSamples = 0;
+            initObstacleLastCameraFrame = vision.obstacleFrameSequence;
+            return;
+        }
+
+        if (validData.front >= INITIAL_PARK_OBSTACLE_DISTANCE_MM) {
+            initObstacleColorSamples = 0;
+            initObstacleLastCameraFrame = vision.obstacleFrameSequence;
+            if (newFrontSample && initObstacleClearSamples < INITIAL_PARK_CLEAR_TOF_SAMPLES) {
+                ++initObstacleClearSamples;
+            }
+            if (initObstacleClearSamples >= INITIAL_PARK_CLEAR_TOF_SAMPLES) {
+                setApproachBlueLine();
+            }
+            return;
+        }
+
+        initObstacleClearSamples = 0;
+        // This first obstacle is never special: use physical color, not height inversion.
+        if (!hasTrackedObstacle() || !ObstacleEvasion::validColor(vision.obstaclePhysicalColor)) {
+            initObstacleColorSamples = 0;
+            initObstacleLastCameraFrame = vision.obstacleFrameSequence;
+            return;
+        }
+        if (vision.obstacleFrameSequence == initObstacleLastCameraFrame) return;
+        initObstacleLastCameraFrame = vision.obstacleFrameSequence;
+        if (initObstacleColorSamples == 0 || initObstacleId != vision.obstacleId ||
+            initObstacleColor != vision.obstaclePhysicalColor) {
+            initObstacleId = vision.obstacleId;
+            initObstacleColor = vision.obstaclePhysicalColor;
+            initObstacleColorSamples = 1;
+        } else if (initObstacleColorSamples < INITIAL_PARK_OBSTACLE_CONFIRM_FRAMES) {
+            ++initObstacleColorSamples;
+        }
+        if (initObstacleColorSamples < INITIAL_PARK_OBSTACLE_CONFIRM_FRAMES) return;
+        initObstacleDecisionReady = true;
+        requestObstacleCamera(OPENMV_DISABLE_TRACKER);
+    }
+
+    // Preserve the existing two arcs; keep the confirmed color for the whole maneuver.
+    const bool green = initObstacleColor == GREEN_OBSTACLE;
+    if (a == 0) {
+        if (move.turnByCm(20, 20, green ? -35 : 35)) ++a;
+    } else if (a == 1) {
+        if (move.turnByCm(20, 20, green ? 20 : -20)) ++a;
+    } else {
+        setApproachBlueLine();
+    }
+}
+void Robot::setInitialParkObstacle(){
+    move.controller.brake();
+    a = 0;
+    initObstacleDecisionReady = false;
+    initObstacleColor = 0;
+    initObstacleId = 0;
+    initObstacleColorSamples = 0;
+    initObstacleClearSamples = 0;
+    initObstacleLastCameraFrame = vision.obstacleFrameSequence;
+    initObstacleLastFrontSample = frontSampleSequence;
+    changeTask(TASK::INITIAL_PARK_OBSTACLE);
+    // Acquire ahead with fresh images after parking, without the side-wall filter.
+    CAM_SERIAL.write(uint8_t(2));
+    cameraLastRoi = 2;
+    cameraRoiAge = 0;
+    requestObstacleCamera(OPENMV_RESET_TRACKER);
+}
+
+void Robot::executeParallelParking(){
+    if(direction == DIRECTIONS::CLOCKWISE){
+   if(a == 0){
+            move.turnByCm(36,20,0);
+            a++;
+        }
+        else if(a == 1){
+            ackermann.setSteeringAngle(35);
+            delay(1000);
+            a++;
+        }
+        else if(a == 2){
+            move.turnByCm(-16,20,35);
+            
+            a++;
+        }
+        else if(a == 3){
+            ackermann.setSteeringAngle(20);
+            delay(1000);
+            a++;
+
+        }
+        else if(a == 4){
+            move.turnByCm(-7,20,20);
+            a++;
+        }
+        else if(a == 5){
+            ackermann.setSteeringAngle(-35);
+            delay(1000);
+            a++;
+        }
+        else if(a == 6){
+            move.turnByCm(-12,20,-35);
+            a++;
+        }
+        else if(a == 7){
+            ackermann.setSteeringAngle(35);
+            delay(1000);
+            a++;
+        }
+        else if(a == 8){
+            move.turnByCm(5,15,35);
+            a++;
+        }
+        else if(a == 9){
+            ackermann.setSteeringAngle(-35);
+            delay(1000);
+            a++;
+            }
+        else if(a == 10){
+            move.turnByCm(-5,20,-35);
+            a++;
+        }
+        else if(a == 11){
+            ackermann.setSteeringAngle(0);
+            delay(1000);
+            a++;
+        }
+        else{
+            ackermann.setSteeringAngle(0);
+            finish = true;
+        }
+    }
+    else{
+        if(a == 0){
+            move.turnByCm(37,20,0);
+            a++;
+        }
+        else if(a == 1){    
+            ackermann.setSteeringAngle(-35);
+            delay(1000);
+            a++;
+        }
+        else if(a == 2){
+            move.turnByCm(-16,20,-35);
+            
+            a++;
+        }
+        else if(a == 3){
+            ackermann.setSteeringAngle(-20);
+            delay(1000);
+            a++;
+
+        }
+        else if(a == 4){
+            move.turnByCm(-7,20,-20);
+            a++;
+        }
+        else if(a == 5){
+            ackermann.setSteeringAngle(35);
+            delay(1000);
+            a++;
+        }
+        else if(a == 6){
+            move.turnByCm(-12,20,35);
+            a++;
+        }
+        else if(a == 7){
+            ackermann.setSteeringAngle(-35);
+            delay(1000);
+            a++;
+        }
+        else if(a == 8){
+            move.turnByCm(5,15,-35);
+            a++;
+        }
+        else if(a == 9){
+            ackermann.setSteeringAngle(35);
+            delay(1000);
+            a++;
+            }
+        else if(a == 10){
+            move.turnByCm(-5,20,35);
+            a++;
+        }
+        else if(a == 11){
+            ackermann.setSteeringAngle(0);
+            delay(1000);
+            a++;
+        }
+        else{
+            ackermann.setSteeringAngle(0);
+            finish = true;
+        }
+    }
+}
+void Robot::setParallelParking(){
+    a = 0;
+    changeTask(TASK::PARALLEL_PARKING);
+}
+
+void Robot::executeFollowWallUntilParking(){
+    if(direction == DIRECTIONS::CLOCKWISE){
+        int actualWallDistance = validData.left;
+        if(actualWallDistance < 200){
+            setParallelParking();
+            return;
+        }
+        float stanleyTheta = tc.stanley(wallDistance - actualWallDistance,-imu.getError(),float(move.getCurrentSpeed()), STANLEY_GAIN_OBSTACLES, 1.0f);
+        ackermann.setSteeringAngle(-stanleyTheta);
+        Serial.print("stanleyTheta: ");
+        Serial.println(stanleyTheta);
+
+    }
+    else{
+        int actualWallDistance = validData.right;
+        if(actualWallDistance < 200){
+            setParallelParking();
+            return;
+        }
+        float stanleyTheta = tc.stanley(wallDistance - actualWallDistance,imu.getError(),float(move.getCurrentSpeed()), STANLEY_GAIN_OBSTACLES, 1.0f);
+        ackermann.setSteeringAngle(stanleyTheta);
+        Serial.print("stanleyTheta: ");
+        Serial.println(stanleyTheta);
+    }
+    if(move.updateCM()){
+        setParallelParking();
+    }
+}
+
+void Robot::setFollowWallUntilParking(){
+    changeTask(TASK::FOLLOW_WALL_UNTIL_PARKING);
+    if(direction == DIRECTIONS::CLOCKWISE){
+        move.setTask(OBSTACLE_ENDING_PROFILE_CLOCKWISE);
+    }
+    else{
+        move.setTask(OBSTACLE_ENDING_PROFILE_COUNTERCLOCKWISE);
+    }
+
+}
+
+void Robot::setFastTurn(){
+    setImuSetPoint();
+    changeTask(TASK::FAST_TURN);
+
+}
+
+void Robot::executeFastTurn(){
+    ackermann.setSteeringAngle(imu.getError());
+    move.driveAtPWM(-150);
+    if(imu.getError() < 1.0f && imu.getError() > -1.0f){
+        move.driveAtPWM(0);
+        setEvadeUntilEdge();
+    }
 }

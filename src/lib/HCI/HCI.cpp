@@ -126,7 +126,7 @@ void HCI::showStartupStatus(const char* state) {
     displayOffset = DISPLAY_BUFFER_SIZE;
     do {
         showDebug(state, MAX_VALID_DISTANCE, MAX_VALID_DISTANCE,
-                  MAX_VALID_DISTANCE, NAN, NAN);
+                  MAX_VALID_DISTANCE, NAN, NAN, NAN);
     } while (displayReady && displayOffset < DISPLAY_BUFFER_SIZE);
 }
 
@@ -143,7 +143,8 @@ void HCI::printDistance(const char* label, uint16_t distance, int16_t y) {
 
 void HCI::showDebug(const char* currentState,
                     uint16_t front, uint16_t left, uint16_t right,
-                    float yaw, float targetYaw, bool cameraUartOk){
+                    float yaw, float targetYaw, float encoderDistanceMM,
+                    bool cameraUartOk, int16_t obstacleBaseYPx){
     if (!displayReady) {
         return;
     }
@@ -169,13 +170,22 @@ void HCI::showDebug(const char* currentState,
     display.print("EST:");
     display.print(currentState);
     display.drawFastHLine(0, 10, DISPLAY_WIDTH, SSD1306_WHITE);
-    printDistance("F:", front, 16);
-    printDistance("I:", left, 26);
-    printDistance("D:", right, 36);
-    display.setCursor(0, 46);
+    printDistance("F:", front, 12);
+    printDistance("I:", left, 20);
+    printDistance("D:", right, 28);
+    display.setCursor(0, 36);
     display.print("OBJ:");
     if (isfinite(targetYaw)) {
         display.print(targetYaw, 0);
+    } else {
+        display.print("--");
+    }
+
+    display.setCursor(0, 44);
+    display.print("OBS Y:");
+    if (cameraUartOk && obstacleBaseYPx >= 0 && obstacleBaseYPx < VISION_HEIGHT) {
+        display.print(obstacleBaseYPx);
+        display.print("px");
     } else {
         display.print("--");
     }
@@ -196,7 +206,15 @@ void HCI::showDebug(const char* currentState,
     }
 
     display.setCursor(0, 56);
-    display.print(cameraUartOk ? "CAM UART: OK" : "CAM UART: ERROR");
+    display.print("ENC:");
+    if (isfinite(encoderDistanceMM)) {
+        display.print(encoderDistanceMM, 0);
+        display.print("mm");
+    } else {
+        display.print("--");
+    }
+    display.setCursor(98, 56);
+    display.print(cameraUartOk ? "C:OK" : "C:ERR");
 
     static const uint8_t window[] = {
         SSD1306_PAGEADDR, 0, DISPLAY_HEIGHT / 8 - 1,
