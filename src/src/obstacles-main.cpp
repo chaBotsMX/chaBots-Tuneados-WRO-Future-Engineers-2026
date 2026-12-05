@@ -38,9 +38,9 @@ void loop() {
   robot.updateCam();
   robot.printData();
 
-  if(!robot.move.executeMoving()){
-    return;
-  }
+ if(robot.doingTask()){
+  return;
+ }
   robot.executeTaskObstacles();
 
 

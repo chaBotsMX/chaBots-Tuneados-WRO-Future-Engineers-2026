@@ -7,7 +7,7 @@ from machine import UART
 
 
 OBSTACLE_THRESHOLDS = [
-    (0, 43, 18, 127, -128, 22),  # Red
+    (0, 31 , 19, 127, -128, 55),  # Red
     (15, 53, -128, -13, 7, 127) # Green
 ]
 
@@ -16,8 +16,8 @@ PARKING_WALL_THRESHOLDS = [
 ]
 
 BLUE_LINE_THRESHOLD = [
-    (20, 46, 1, 41, -78, -9),  # Blue
-    (47, 64, 19, 44, 21, 73)  # Orange
+    (0, 52, -128, 13, -128, -6),  # Blue
+    (37, 52, -128, 47, 21, 127) # Orange
 ]
 
 
@@ -28,8 +28,8 @@ BLACK_WALL_ROI = (10, 10, 10, 10)
 LEFT_BLACK_WALL_ROI = (160, 30, 160, 80)  # Nearby wall region; project toward the pillars
 RIGHT_BLACK_WALL_ROI = (0, 30, 160, 80)
 WALL_FLOOR_REFERENCE = (160, 4)  # Full-image X; Y relative to the wall crop
-MIN_WALL_LINE_LENGTH = 20
-MIN_WALL_LINE_HEIGHT = 20
+MIN_WALL_LINE_LENGTH = 10
+MIN_WALL_LINE_HEIGHT = 6
 WALL_SAMPLE_DISTANCE = 4
 WALL_BOUNDARY_MARGIN = 6  # Pixel tolerance, not distance from the robot
 WALL_HOLD_MS = 1000  # Keep each wall after losing it; 0 disables retention
@@ -46,6 +46,7 @@ COMMAND_START = 0xA0
 COMMAND_RESET = 0x10
 COMMAND_RELEASE = 0x11
 COMMAND_DISABLE = 0x12
+COMMAND_REACQUIRE = 0x13  # Reset the lock while preserving the released-object exclusion.
 
 SEARCH = 0
 CONFIRM = 1
@@ -56,9 +57,9 @@ DISABLED = 4
 NOT_FOUND_X = 250
 NOT_FOUND_Y = 250
 
-DETECTION_ROI = (11, 30, 298, 125)
-NARROW_DETECTION_ROI = (85, 30, 150, 125)
-TRACKING_ROI = (11, 30, 298, 125)
+DETECTION_ROI = (11, 30, 298, 90)
+NARROW_DETECTION_ROI = (85, 30, 150, 90)
+TRACKING_ROI = (11, 30, 298, 145)
 BLUE_DETECTION_ROI = (0, 12, 320, 43)
 
 MIN_OBSTACLE_PIXELS = 40
@@ -253,9 +254,10 @@ class ObstacleTracker:
     def update_color_vote(self, blob):
         if self.color_classification_frozen:
             return
-        # Rotated camera: a smaller base Y means the target is closer.
-        # Freeze the accumulated decision at 100 px, even if we later reverse.
-        if get_obstacle_base(blob)[1] <= 70:
+        # Preserve the accumulated decision when close, even if we later reverse.
+        # A fresh lock must get one vote before freezing, including after reacquisition.
+        near = get_obstacle_base(blob)[1] <= 70
+        if near and (self.invert_votes > 0 or self.normal_votes > 0):
             self.color_classification_frozen = True
             return
         if blob.h <= 0:
@@ -269,7 +271,8 @@ class ObstacleTracker:
             self.invert_color = True
         elif self.normal_votes > self.invert_votes:
             self.invert_color = False
-        # Ties retain the previous decision; no votes defaults to the real color.
+        # Ties retain the previous decision. A first close vote freezes immediately.
+        self.color_classification_frozen = near
 
     def new_section(self):
         self.reset()
@@ -364,13 +367,15 @@ class CameraCommands:
                 command = tuple(self.pending[1:])
                 self.pending = bytearray()
                 op, epoch, high, low = command
-                if op not in (COMMAND_RESET, COMMAND_RELEASE, COMMAND_DISABLE):
+                if op not in (COMMAND_RESET, COMMAND_RELEASE, COMMAND_DISABLE, COMMAND_REACQUIRE):
                     continue
                 if command != self.last_command:
                     if op == COMMAND_RESET:
                         tracker.new_section()
                     elif op == COMMAND_RELEASE:
                         tracker.release((high << 8) | low)
+                    elif op == COMMAND_REACQUIRE:
+                        tracker.reset()  # Clear lock/votes, keeping retired and the ID sequence.
                     else:
                         tracker.reset(False)
                         tracker.retired = None
@@ -383,6 +388,7 @@ class CameraCommands:
             elif value in (1, 2, 3, 4) and value != self.roi:
                 self.roi = value
                 clear_walls = True
+                # ROI changes must not erase an established lock or its classification.
                 if tracker.state == CONFIRM:
                     tracker.reset()  # Reconfirm under the new acquisition context.
         return clear_walls

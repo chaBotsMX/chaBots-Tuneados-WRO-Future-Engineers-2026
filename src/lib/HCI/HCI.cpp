@@ -126,7 +126,7 @@ void HCI::showStartupStatus(const char* state) {
     displayOffset = DISPLAY_BUFFER_SIZE;
     do {
         showDebug(state, MAX_VALID_DISTANCE, MAX_VALID_DISTANCE,
-                  MAX_VALID_DISTANCE, NAN, NAN, NAN);
+                  MAX_VALID_DISTANCE, MAX_VALID_DISTANCE, NAN, NAN, NAN);
     } while (displayReady && displayOffset < DISPLAY_BUFFER_SIZE);
 }
 
@@ -142,7 +142,7 @@ void HCI::printDistance(const char* label, uint16_t distance, int16_t y) {
 }
 
 void HCI::showDebug(const char* currentState,
-                    uint16_t front, uint16_t left, uint16_t right,
+                    uint16_t front, uint16_t left, uint16_t right, uint16_t back,
                     float yaw, float targetYaw, float encoderDistanceMM,
                     bool cameraUartOk, int16_t obstacleBaseYPx){
     if (!displayReady) {
@@ -169,11 +169,12 @@ void HCI::showDebug(const char* currentState,
     display.setCursor(0, 0);
     display.print("EST:");
     display.print(currentState);
-    display.drawFastHLine(0, 10, DISPLAY_WIDTH, SSD1306_WHITE);
-    printDistance("F:", front, 12);
-    printDistance("I:", left, 20);
-    printDistance("D:", right, 28);
-    display.setCursor(0, 36);
+    // Eight 8-pixel rows fit all readings and the state on the 64-pixel display.
+    printDistance("F:", front, 8);
+    printDistance("I:", left, 16);
+    printDistance("D:", right, 24);
+    printDistance("A:", back, 32);
+    display.setCursor(0, 40);
     display.print("OBJ:");
     if (isfinite(targetYaw)) {
         display.print(targetYaw, 0);
@@ -181,7 +182,7 @@ void HCI::showDebug(const char* currentState,
         display.print("--");
     }
 
-    display.setCursor(0, 44);
+    display.setCursor(0, 48);
     display.print("OBS Y:");
     if (cameraUartOk && obstacleBaseYPx >= 0 && obstacleBaseYPx < VISION_HEIGHT) {
         display.print(obstacleBaseYPx);

@@ -78,10 +78,11 @@ bool TOF4Walls::begin(uint8_t freqHz) {
     if (_front.begin() != 0) return false;
     if (_right.begin() != 0) return false;
     if (_left.begin() != 0) return false;
-
+    if (_back.begin() != 0) return false;
     if (!initOne(_front, freqHz)) return false;
     if (!initOne(_right, freqHz)) return false;
     if (!initOne(_left, freqHz)) return false;
+    if (!initOne(_back, freqHz)) return false;
 
     return true;
 }
@@ -103,6 +104,7 @@ void TOF4Walls::update() {
     updateOne(_front, FRONT);
     updateOne(_right,  RIGHT);
     updateOne(_left,  LEFT);
+    updateOne(_back, BACK);
 }
 
 void TOF4Walls::updateOne(VL53L8CX& sensor, uint8_t index) {

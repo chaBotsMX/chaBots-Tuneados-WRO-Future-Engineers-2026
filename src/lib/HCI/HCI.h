@@ -40,7 +40,7 @@ public:
     // Print the saved OLED diagnosis after USB Serial has been initialized.
     void printDebugDisplayStatus() const;
     void showDebug(const char* currentState,
-                   uint16_t front, uint16_t left, uint16_t right,
+                   uint16_t front, uint16_t left, uint16_t right, uint16_t back,
                    float yaw, float targetYaw, float encoderDistanceMM,
                    bool cameraUartOk = false, int16_t obstacleBaseYPx = -1);
     bool isDisplayReady() const;

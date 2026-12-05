@@ -93,9 +93,8 @@ public:
     // Non-blocking obstacle startup: reverse until parking identifies the outer wall.
     void decideDirObstacles();
 
-
-
-
+    bool isParkingInterrupted();
+    bool doingTask();
     int frontDistance = 0;
     float initialSetPoint = 0.0f;
     
@@ -168,6 +167,9 @@ public:
 
     void setFastTurn();
     void executeFastTurn();
+
+    void setFinalAdjustment();
+    void executeFinalAdjustment();
     OpenMVData vision;
 private:
     static constexpr uint8_t GREEN_OBSTACLE = 2;
@@ -178,9 +180,9 @@ private:
     uint16_t CAMERA_DATA_TIMEOUT_MS = 500;
     uint16_t INVALID_DISTANCE = MAX_VALID_DISTANCE + 1;
     uint8_t CAMERA_NOT_FOUND = 250;
-    static constexpr int OBSTACLE_DRIVE_PWM = -150;
-    static constexpr uint16_t BLUE_LINE_FRONT_TARGET_MM = 50;
-    static constexpr uint32_t BLUE_LINE_REVERSE_TIME_MS = 4000;
+    static constexpr int OBSTACLE_DRIVE_PWM = -120;
+    static constexpr uint16_t BLUE_LINE_FRONT_TARGET_MM = 100;
+    static constexpr uint32_t BLUE_LINE_REVERSE_TIME_MS = 5000;
     static constexpr float POST_REVERSE_STRAIGHT_DISTANCE_MM = 30.0f;
     static constexpr int PARKING_SEARCH_REVERSE_PWM = 50;
     static constexpr uint32_t PARKING_SEARCH_TIMEOUT_MS = 5000;
@@ -217,6 +219,7 @@ private:
         PARALLEL_PARKING,
         FOLLOW_WALL_UNTIL_PARKING,
         FAST_TURN,
+        FINAL_ADJUSTMENT,
     };
 
     int wallDistance = 250;
@@ -226,6 +229,7 @@ private:
     bool finish = false;
     int a = 0;
     bool doCross = false;
+    float sectionDistanceMm = 2000.0f;
     elapsedMillis stopCross;
     elapsedMillis frontDataAge;
     elapsedMillis backDataAge;
@@ -262,16 +266,17 @@ private:
     uint8_t initObstacleColorSamples = 0;
     uint8_t initObstacleClearSamples = 0;
     uint32_t initObstacleLastCameraFrame = 0;
-    uint32_t frontSampleSequence = 0;
-    uint32_t initObstacleLastFrontSample = 0;
 
     // Independent baselines; never reset the movement controller for these states.
     float sectionStartDistanceMm = 0.0f;
     float postObstacleStartMm = 0.0f;
+    bool postObstacleReacquireRequested = false;
     float obstacleNearStartMm = 0.0f;
     bool sectionObstaclesComplete = false;
     bool obstacleWasNear = false;
     uint16_t passingObstacleId = 0;
+    uint8_t passingObstacleColor = 0; // Effective color retained during brief tracking loss.
+    uint8_t lastPassedObstacleColor = 0; // Last confirmed pass in this section; 0 = none.
     uint16_t currentSectionObstacleId = 0;
     uint16_t releasedObstacleId = 0;
     uint8_t obstaclePassSamples = 0;
@@ -284,6 +289,7 @@ private:
     elapsedMillis cameraCommandAge;
     uint8_t cameraLastRoi = 0;
     elapsedMillis cameraRoiAge;
+    bool parkInterrumpted = false;
     void beginObstacleSection();
     float obstacleSectionDistanceMm();
     bool obstacleCameraReady() const;

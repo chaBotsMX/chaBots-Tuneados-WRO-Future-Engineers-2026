@@ -15,6 +15,7 @@ constexpr uint8_t OPENMV_COMMAND_PREFIX = 0xA0;
 constexpr uint8_t OPENMV_RESET_TRACKER = 0x10;
 constexpr uint8_t OPENMV_RELEASE_TARGET = 0x11;
 constexpr uint8_t OPENMV_DISABLE_TRACKER = 0x12;
+constexpr uint8_t OPENMV_REACQUIRE_TARGET = 0x13; // New lock, retaining the released-object exclusion.
 // Open-round frame: AA 55 followed by line ID (1 = blue, 2 = orange).
 constexpr size_t OPENMV_OPEN_PACKET_SIZE = 3;
 constexpr uint32_t OPENMV_BAUDRATE = 115200;

@@ -81,10 +81,10 @@ constexpr MotionTaskConfig CROSS_PROFILE = {
 #define TAN_EVASION_ACTIVATION_DISTANCE_PX 200
 #define TAN_EVASION_FULL_EVASION_DISTANCE_PX 180
 #define TAN_EVASION_ORIENTATION_GAIN 1.0f // Gain for orientation error in tangent evasion
-#define TAN_EVASION_EVASION_GAIN 0.75f // Gain for evasion
-#define TAN_EVASION_KP 0.50f // Proportional gain for PD
+#define TAN_EVASION_EVASION_GAIN 0.85f // Gain for evasion
+#define TAN_EVASION_KP 0.40f // Proportional gain for PD
 #define TAN_EVASION_KD 0.02f // Derivative gain for PD
-#define TAN_EVASION_DERIVATIVE_FILTER 0.20f // Derivative filter
+#define TAN_EVASION_DERIVATIVE_FILTER 0.10f // Derivative filter
 
 // Rotated camera: smaller base Y means nearer. Multiplier 1 restores the old controller.
 #ifndef TAN_EVASION_DEPTH_START_Y_PX
@@ -94,7 +94,7 @@ constexpr MotionTaskConfig CROSS_PROFILE = {
 #define TAN_EVASION_DEPTH_FULL_Y_PX 70.0f
 #endif
 #ifndef TAN_EVASION_DEPTH_GAIN_MAX
-#define TAN_EVASION_DEPTH_GAIN_MAX 1.5f
+#define TAN_EVASION_DEPTH_GAIN_MAX 2.5f
 #endif
 #ifndef TAN_EVASION_DEPTH_SMOOTH_MS
 #define TAN_EVASION_DEPTH_SMOOTH_MS 30.0f
@@ -126,17 +126,17 @@ constexpr MotionTaskConfig OBSTACLE_ENDING_PROFILE_CLOCKWISE = {
 // Section decisions only; existing PWM, speed feedback and motion profiles stay unchanged.
 #define OBSTACLE_SECTION_DISTANCE_MM 2000.0f // Existing distance fallback for a corner.
 #define OBSTACLE_LAST_PASS_DISTANCE_MM 1300.0f // Strictly greater: no more blocks in this section.
-#define OBSTACLE_NEXT_SECTION_MIN_BASE_Y_PX 100 // Beyond 1300 mm, ignore targets farther than this base Y.
-#define POST_OBSTACLE_STRAIGHT_MM 150.0f // Initial configurable distance, owned only by Teensy.
+#define OBSTACLE_NEXT_SECTION_MIN_BASE_Y_PX 1005 // Beyond 1300 mm, ignore targets farther than this base Y.
+#define POST_OBSTACLE_STRAIGHT_MM 300.0f // Initial configurable distance, owned only by Teensy.
 #define OBSTACLE_PASS_NEAR_Y_PX 70
 #define OBSTACLE_PASS_CONFIRM_FRAMES 3
 #define OBSTACLE_PASS_ADVANCE_MM 50.0f // Forward travel after first observing a nearby block.
 #define OBSTACLE_EMPTY_CONFIRM_FRAMES 3
 
-// Special obstacle directly ahead after the initial parking exit.
-#define INITIAL_PARK_OBSTACLE_DISTANCE_MM 300
+// Normal obstacle directly ahead after the initial parking exit.
+#define INITIAL_PARK_OBSTACLE_MAX_Y_PX 85 // Evade only when the observed base Y is smaller.
 #define INITIAL_PARK_OBSTACLE_CONFIRM_FRAMES 3
-#define INITIAL_PARK_CLEAR_TOF_SAMPLES 3
+#define INITIAL_PARK_CLEAR_CAMERA_FRAMES 3
 
 // SIDE WALLS CONTROLS
 #define SIDE_WALLS_ACTIVATION_DISTANCE_MM 100 // Distance to activate tangent evasion
@@ -161,6 +161,7 @@ constexpr MotionTaskConfig OBSTACLE_ENDING_PROFILE_CLOCKWISE = {
 #define CORNER_DETECTION_DISTANCE_MM 500
 
 #define STANLEY_GAIN_OBSTACLES 0.009f
+#define ENDING_LAP 12
 // a;adir histeresis a la recuperaicon  de la rodna de obstaculos, 
 // deteccion de giro en obstaculos
 // checar que tan viable es hacer homografia  
