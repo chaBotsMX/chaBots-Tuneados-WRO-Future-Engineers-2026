@@ -39,11 +39,11 @@ constexpr MotionTaskConfig OPEN_INITIAL_STRAIGHT_PROFILE = {
 };
 
 constexpr MotionTaskConfig OPEN_FOLLOW_WALL_PROFILE = {
-    120.0f, 160.0f, 50.0f, 50.0f, 30.0f, 30.0f
+    120.0f, 50.0f, 50.0f, 50.0f, 30.0f, 30.0f
 };
 
 constexpr MotionTaskConfig OPEN_ENDING_PROFILE = {
-    90.0f, 160.0f, 70.0f, 70.0f, 0.0f, 0.0f
+    90.0f, 50.0f, 70.0f, 70.0f, 0.0f, 0.0f
 };
 
 constexpr SpeedControlConfig OPEN_CRUISE_SPEED_CONTROL = {
@@ -126,7 +126,7 @@ constexpr MotionTaskConfig OBSTACLE_ENDING_PROFILE_CLOCKWISE = {
 // Section decisions only; existing PWM, speed feedback and motion profiles stay unchanged.
 #define OBSTACLE_SECTION_DISTANCE_MM 2000.0f // Existing distance fallback for a corner.
 #define OBSTACLE_LAST_PASS_DISTANCE_MM 1300.0f // Strictly greater: no more blocks in this section.
-#define OBSTACLE_NEXT_SECTION_MIN_BASE_Y_PX 1005 // Beyond 1300 mm, ignore targets farther than this base Y.
+#define OBSTACLE_NEXT_SECTION_MIN_BASE_Y_PX 105 // Beyond 1300 mm, ignore targets farther than this base Y.
 #define POST_OBSTACLE_STRAIGHT_MM 300.0f // Initial configurable distance, owned only by Teensy.
 #define OBSTACLE_PASS_NEAR_Y_PX 70
 #define OBSTACLE_PASS_CONFIRM_FRAMES 3

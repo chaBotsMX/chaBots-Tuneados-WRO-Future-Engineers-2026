@@ -790,8 +790,6 @@ void Robot::beginObstacleSection(){
 }
 
 float Robot::obstacleSectionDistanceMm(){
-    // Same encoder sign as the current Move configuration: forward decreases ticks.
-    // Independent of resetTicks(); reversing subtracts progress instead of adding it.
     return fmaxf(0.0f, sectionStartDistanceMm - move.controller.getAbsoluteDistanceMM());
 }
 
@@ -1085,7 +1083,12 @@ void Robot::setEvadeUntilEdge(){
 
 void Robot::executeApproachBlueLine(){
     float steeringTarget = imu.getError();
-    move.driveAtPWM(-65);
+    if(lapCount != ENDING_LAP){
+        move.driveAtPWM(-90);
+    }
+    else{
+        move.driveAtPWM(-60);
+    }
     if(validData.left < 300 && validData.right > 250){
         steeringTarget = -SIDE_WALLS_STEERING_ANGLE_DEG;
         
@@ -1112,9 +1115,13 @@ void Robot::setApproachBlueLine(){
 }
 
 void Robot::executeReverseAfterBlueLine(){
-    ackermann.setSteeringAngle(-imu.getError());
-    move.driveAtPWM(70);
-
+    ackermann.setSteeringAngle(-imu.getError() * 2.0f);
+    if(lapCount != ENDING_LAP){
+        move.driveAtPWM(90);
+    }   
+    else{
+        move.driveAtPWM(60);
+    } 
     if(blueLineReverseAge >= BLUE_LINE_REVERSE_TIME_MS || validData.back < 200.0f && fabsf(imu.getError()) < 3.0f && lapCount != ENDING_LAP){
         setForwardAfterReverse();
    
@@ -1167,6 +1174,8 @@ void Robot::setForwardAfterReverse(){
     move.driveAtPWM(OBSTACLE_DRIVE_PWM);
     wallFilter = 0;
     sectionDistanceMm = 2000.0f;
+    move.controller.brake();
+    delay(100);
 }
 
 void Robot::executeObstaclesEnding(){
@@ -1216,24 +1225,28 @@ void Robot::executeParkingInit(){
     a++;
   }
   else if (a == 2){
-    move.turnByCm(20,20,-35);
+    move.turnByCm(18,20,-35);
     a++;
   }
   else if(a == 3){
-    move.turnByCm(25,25,35);
+    move.turnByCm(20,20,0);
     a++;
   }
   else if(a == 4){
-    ackermann.setSteeringAngle(-35);
-    delay(1000);
+    move.turnByCm(25,25,35);
     a++;
   }
   else if(a == 5){
-    move.turnByCm(-13,25,-35);
+    ackermann.setSteeringAngle(-15);
+    delay(1000);
     a++;
   }
-else if(a == 6){
-    move.turnByCm(-5,25,0);
+  else if(a == 6){
+    move.turnByCm(-13,25,-15);
+    a++;
+  }
+else if(a == 7){
+    //move.turnByCm(-3,25,0);
     a++;
   }
   else{
@@ -1277,7 +1290,7 @@ else{
     a++;
   }
   else if(a == 7){
-    move.turnByCm(-33,25,35);
+    move.turnByCm(-30,25,35);
     a++;
   }
   
@@ -1397,7 +1410,7 @@ void Robot::executeParallelParking(){
 
         }
         else if(a == 4){
-            move.turnByCm(-7,20,20);
+            move.turnByCm(-4,20,20);
             a++;
         }
         else if(a == 5){
@@ -1406,7 +1419,7 @@ void Robot::executeParallelParking(){
             a++;
         }
         else if(a == 6){
-            move.turnByCm(-12,20,-35);
+            move.turnByCm(-14,20,-35);
             a++;
         }
         else if(a == 7){
@@ -1415,7 +1428,7 @@ void Robot::executeParallelParking(){
             a++;
         }
         else if(a == 8){
-            move.turnByCm(5,15,35);
+            move.turnByCm(4,15,35);
             a++;
         }
         else if(a == 9){
@@ -1525,7 +1538,7 @@ void Robot::executeFollowWallUntilParking(){
             return;
         }
         if(actualWallDistance < 2000){
-            float stanleyTheta = tc.stanley(wallDistance - actualWallDistance,imu.getError(),float(move.getCurrentSpeed()), STANLEY_GAIN_OBSTACLES, 1.0f);
+            float stanleyTheta = tc.stanley(250 - actualWallDistance,imu.getError(),float(move.getCurrentSpeed()), STANLEY_GAIN_OBSTACLES, 1.0f);
             ackermann.setSteeringAngle(stanleyTheta);
             Serial.print("stanleyTheta: ");
             Serial.println(stanleyTheta);
@@ -1592,7 +1605,8 @@ bool Robot::isParkingInterrupted(){
     if(taskStatus != TASK::PARALLEL_PARKING) return false;
 
     // a already points to the next step while the distance movement is active.
-    if(a == 7 && validData.back < 70){
+    float catetoOpuesto = validData.back * sin((fabsf(imu.getError())) * PI / 180);
+    if(a == 7 && catetoOpuesto < 50){
         move.cancelMoving();
         return true;
     }

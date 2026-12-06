@@ -180,8 +180,8 @@ private:
     uint16_t CAMERA_DATA_TIMEOUT_MS = 500;
     uint16_t INVALID_DISTANCE = MAX_VALID_DISTANCE + 1;
     uint8_t CAMERA_NOT_FOUND = 250;
-    static constexpr int OBSTACLE_DRIVE_PWM = -120;
-    static constexpr uint16_t BLUE_LINE_FRONT_TARGET_MM = 100;
+    static constexpr int OBSTACLE_DRIVE_PWM = -150;
+    static constexpr uint16_t BLUE_LINE_FRONT_TARGET_MM = 200;
     static constexpr uint32_t BLUE_LINE_REVERSE_TIME_MS = 5000;
     static constexpr float POST_REVERSE_STRAIGHT_DISTANCE_MM = 30.0f;
     static constexpr int PARKING_SEARCH_REVERSE_PWM = 50;
