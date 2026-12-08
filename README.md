@@ -598,6 +598,10 @@ Ackermann steering approximates the required relationship by arranging the steer
 
 Therefore, the inside steering angle must always be greater than the outside angle.
 
+![Ackermann steering in a right turn: the inner front wheel turns farther, and the projected wheel axes meet on the extended rear axle.](docs/images/02-ackermann.png)
+
+*Ackermann geometry: the ideal construction explains why the two front wheels need different steering angles.*
+
 Ackermann geometry reduces front-wheel scrub, but it cannot completely eliminate slip in our driven axle. Because the two driving wheels are mechanically coupled, they tend to rotate through the same angle even though the outside wheel must travel farther. This is an unavoidable compromise of a locked or non-differential axle. Our objective was therefore to make the remaining slip controlled and repeatable rather than assume it could be removed completely.
 
 The factors we used to reduce unpredictable slip were:
@@ -926,6 +930,10 @@ The OpenMV N6 is mounted above the chassis on the longitudinal centerline with a
 | Right VL53L8CX | 90° right | Right wall along straights and corners | Counterclockwise wall following and right-side protection |
 | OpenMV N6 | Forward, elevated, fixed angle | Red/green columns and colored floor lines | Obstacle side selection, direction selection, and turn sequencing |
 
+![Top view of Pistonudo showing the front, rear, left, and right VL53L8CX sensing directions at a track corner.](docs/images/01-distance-sensors.png)
+
+*Sensor placement: the team CAD illustrates the four sensing directions and their roles in corner entry, wall following, clearance, and reverse travel. The field sketch is illustrative.*
+
 ### 5.3 Robot Gallery
 
 <img  src="https://github.com/chaBotsMX/chaBots-Tuneados-WRO-Future-Engineers-2026/blob/main/v-photos/v-rotation.gif?raw=true">
@@ -1154,6 +1162,10 @@ The robot uses a 3S LiPo battery with a nominal voltage of 11.1 V. The electrica
 3. **Regulated 3.3 V rail:** four VL53L8CX ToF sensor modules.
 
 The BNO085 IMU is powered from the Teensy's 3.3 V output and is therefore not connected to the external 3.3 V regulator.
+
+![Power distribution from the 3S LiPo battery to the motor driver, the regulated 5 V logic and steering rail, and the dedicated 3.3 V ToF rail.](docs/images/05-power-distribution.png)
+
+*Power distribution: the rail split and current budget described below. Currents are design estimates; the load bars compare estimated peak demand with each regulator's rated output.*
 
 Power is expressed in watts:
 
@@ -1764,6 +1776,10 @@ This section documents the navigation behavior for both competition modes: the i
 | BNO085 | Current yaw and error relative to the active heading target | Heading is normalized before use |
 | Pololu encoder | Distance since the last state transition | Encoder distance is used to re-arm blue-line logic and complete post-turn travel |
 
+![Illustrative OpenMV scene and its rotated 320 by 240 pixel camera view, with obstacle and blue-line search windows, detections, and example output coordinates.](docs/images/03-openmv-detection.png)
+
+*Vision inputs: an illustrative scene for the documented `8de5c7b` firmware baseline shows the 180-degree camera orientation, regions of interest, obstacle floor-contact coordinate, and blue-line output. The coordinates are in pixels, not millimeters.*
+
 ### 9.2 Tangential Evasion
 
 The N6 provides image coordinates, not a metric distance. The controller therefore operates in image space: the image center is 160 px, the obstacle coordinate is `(x, y)` in pixels, and all tangential-distance parameters are pixels.
@@ -1831,6 +1847,10 @@ Example — green obstacle at `(208 px, 153 px)` with zero IMU error:
 | Steering command | Ackermann safety limit | 25.94° |
 
 This example documents the calculation path only; it is not a recorded field-run result.
+
+![Tangential evasion for a green pillar at image coordinate 208, 153: a 120 pixel safety radius, 65.9 degree tangent error, and a 0.47 avoidance weight.](docs/images/04-tangential-evasion.png)
+
+*Tangential evasion: the geometric construction and smooth blending curve for the worked example above. Heading feedback, controller gains, and steering limits determine the final wheel command.*
 
 ### 9.3 Controller Tuning Process
 
